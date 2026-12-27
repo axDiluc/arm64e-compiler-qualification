@@ -1,5 +1,5 @@
 #!/bin/bash
-# One compile-only check of XNU with four pinned UniXNU configuration patches. No linking or target execution.
+# One compile-only check of XNU with pinned UniXNU configuration patches. No linking or target execution.
 set -euo pipefail
 test "$(uname -m)" = x86_64
 export LC_ALL=C
@@ -15,32 +15,35 @@ finish() {
     if [ -f "$log" ]; then
         shasum -a 256 "$log" | awk '{print "log-sha256=" $1}' >&3
         python3 - "$log" <<'PY' >&3
-import re,sys
-import collections
+import sys,re,collections
+errors=collections.Counter()
 counts=collections.Counter()
-errors={}
-total=0
-pattern=re.compile(r'error:|not found|No such file|unable to find|missing separator|No rule to make|Error [0-9]+|Undefined symbols|unknown argument|not executable|failed to|CMake Error',re.I)
-target=None
+focus_warnings=collections.defaultdict(set)
+trace=None
 seen=set()
-for l in open(sys.argv[1],errors='replace'):
-    if re.fullmatch(r'object_trace \w+\.o\n',l):
-        target=l.split()[1]
-    if target and target not in seen and ('error:' in l or 'No rule to make' in l):
-        seen.add(target)
-        msg=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',l.rstrip())
-        print('diagnostic first '+target+' '+re.sub(r'[^A-Za-z0-9_.,() <>:=/+-]','?',msg[:200]))
-    if 'warning:' in l:
-        counts.update(re.findall(r'\[(-W[a-zA-Z0-9_-]+)\]',l))
-    if pattern.search(l):
-        total+=1
-        if not l.startswith('make') and len(errors)<45:errors[l.rstrip()]=1
-for flag,count in counts.most_common(20):
-    print('warning_category %s %d'%(flag,count))
-print('diagnostics=%d'%total)
-for s in errors:
-    s=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',s)
-    print('diagnostic '+re.sub(r'[^A-Za-z0-9_.,() <>:=/+-]','?',s[:215]))
+first=0
+for line in open(sys.argv[1],errors='replace'):
+    if re.fullmatch(r'object_trace \w+\.o\n',line):
+        trace=line.split()[1]
+    if line.startswith('object_bulk'):
+        trace=None
+    if 'warning:' in line:
+        flags=re.findall(r'\[(-W[a-zA-Z0-9_-]+)\]',line)
+        counts.update(flags)
+        if trace:focus_warnings[trace].update(flags)
+    if ' error:' in line or 'No rule to make' in line or line.startswith('clang: error:'):
+        key=trace or 'bulk'
+        errors[key]+=1
+        if first>=60 or (trace and key in seen):continue
+        seen.add(key)
+        first+=1
+        msg=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',line.rstrip())
+        print('diagnostic first '+key+' '+re.sub(r'[^A-Za-z0-9_.,() <>:=/+-]','?',msg[:205]))
+for k,v in sorted(focus_warnings.items()):
+    notable=v-{'-Wmissing-include-dirs','-Wreserved-identifier','-Wunused-but-set-variable','-Wgnu-folding-constant'}
+    if notable:print('review_warning',k,','.join(sorted(notable)))
+for flag,count in counts.most_common(25):print('warning_category %s %d'%(flag,count))
+print('diagnostics=%d'%sum(errors.values()))
 PY
     fi
     exit "$rc"
@@ -155,10 +158,30 @@ print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
 if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
 PY
 shasum -a 256 genassym.o assym.s >&3
+echo phase=public_headers >&3
+step=public_headers
+pin_old=aca3beaa3dfbd42498b42c5e5ce20a938e6554e5
+base=https://raw.githubusercontent.com/apple-oss-distributions/xnu/$pin_old
+tc="$work/older"
+mkdir -p "$tc/TrustCache"
+cd "$tc"
+for f in APPLE_LICENSE TrustCache/{API,RawTypes,Return,Types,TypesConfig}.h; do
+    path="$f"
+    if [ "$f" != APPLE_LICENSE ]; then path="EXTERNAL_HEADERS/$f"; fi
+    curl --proto '=https' -fsS --retry 2 --max-time 45 "$base/$path" -o "$f"
+done
+shasum -a 256 -c <<'CHECK' >&3
+e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b  APPLE_LICENSE
+a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a  TrustCache/API.h
+03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf  TrustCache/RawTypes.h
+d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Return.h
+68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a  TrustCache/Types.h
+bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
+CHECK
 cd "$cfg"
 step=selection
 python3 - "$cfg/Makefile" <<'PY' >&3
-import re,pathlib,sys
+import re,pathlib,sys,hashlib
 m=pathlib.Path(sys.argv[1]).read_text().replace('\\\n',' ')
 def get(k):
     return re.search('^'+k+'=(.*)',m,re.M)[1].split()
@@ -166,33 +189,112 @@ objs=get('OBJS')
 asm=get('SOBJS')
 assert len(set(objs))==len(objs) and all(re.fullmatch(r'[a-zA-Z0-9_]+\.o',o) for o in objs)
 assert set(get('COBJS')+asm)==set(objs)
-assert 'start.o' in asm and len(asm)==25
-pathlib.Path('targets.list').write_text(' '.join(asm)+'\n')
-print('selected=%d'%len(asm))
+groups={}
+for o in objs:
+    path=re.search('^'+re.escape(o)+r':\s+(\S+)',m,re.M)[1]
+    if path.startswith('$(SOURCE_DIR)/'):continue
+    assert re.fullmatch(r'(mach|device|lockd|gssd|kextd)/\w+\.c',path),path
+    group,file=path.split('/')
+    groups.setdefault(group,[]).append(file)
+groups['mach']+=['host_notify_reply_user.c','vm_map_server.c','upl_server.c','vm_map_user.c','upl_user.c']
+groups['UserNotification']=['UNDRequest.c','UNDReplyServer.c']
+for group,files in groups.items():
+    pathlib.Path(group+'.inputs').write_text(' '.join(dict.fromkeys(files))+'\n')
+focus='ext_paniclog.o thread_call.o test_thread_call.o vm_compressor.o vm_compressor_backing_store.o vm_shared_region.o vm_shared_region_pager.o callstack.o pmap.o pmap_data.o amcc_rorgn_ppl.o amcc_rorgn_ppl_amcc.o amcc_rorgn_common.o amcc_rorgn_pv_ctrr.o caches.o sleh.o machine_routines_common.o model_dep.o pcb.o status.o startup.o kalloc.o start.o'.split()
+focus=[x for x in focus if x in objs]
+targets=list(dict.fromkeys(focus+asm+objs))
+assert set(targets)==set(objs)
+digest=hashlib.sha256(('\n'.join(sorted(objs))+'\n').encode()).hexdigest()
+pathlib.Path('targets.list').write_text(' '.join(targets)+'\n')
+pathlib.Path('assembly.list').write_text(' '.join(asm)+'\n')
+pathlib.Path('selection.sha256').write_text(digest+'\n')
+pathlib.Path('focus.count').write_text(str(len(focus))+'\n')
+print('selected=%d assembly=%d focus=%d'%(len(targets),len(asm),len(focus)))
+print('selection_sha256='+digest)
+assert digest=='93350006a5b203af205bdd4b811cd776425a725bad5e5d24b5dcbd14b8bcf13b'
 PY
 read -ra targets < targets.list
+step=mig
+line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
+flags="${line#export CONFIG_DEFINES = }"
 rc=0
+for g in mach UserNotification gssd kextd lockd device; do
+    if [ ! -s "$g.inputs" ]; then continue; fi
+    mkdir -p "$cfg/$g"
+    read -ra inputs < "$g.inputs"
+    make -k -C "$cfg/$g" -f "$S/osfmk/$g/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/$g/" RELATIVE_SOURCE_PATH="./osfmk/$g/" TARGET="$cfg/$g/" OBJPATH="$obj" "${inputs[@]}" || rc=1
+done
+for h in mach/host_notify_reply.h mach/vm_map_server.h mach/upl_server.h UserNotification/UNDRequest.h UserNotification/UNDReplyServer.h; do
+    if test -s "$h"; then shasum -a 256 "$h" >&3; else echo "diagnostic missing $h" >&3; rc=1; fi
+done
 step=batch
 for f in "${targets[@]}"; do test ! -e "$f"; done
-for ((i=0;i<${#targets[@]};i++)); do
+read -r focus < focus.count
+# Keep warning diagnostics visible. Do not relax unknown interfaces or errors.
+extra="-Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -Wno-error=pointer-to-int-cast -Wno-error=void-pointer-to-int-cast -Wno-error=void-pointer-to-enum-cast -Wno-error=missing-prototypes -idirafter $tc"
+common=(make -k -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=$extra" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/)
+echo phase=focus >&3
+for ((i=0;i<focus;i++)); do
     echo "object_trace ${targets[$i]}"
-    make -k -j1 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}"  SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[$i]}" || rc=1
+    "${common[@]}" -j1 "${targets[$i]}" || rc=1
 done
-python3 - "${targets[@]}" <<'PY' >&3
-import hashlib,pathlib,struct,sys
-ok=0
-for name in sys.argv[1:]:
-    f=pathlib.Path(name)
-    b=f.read_bytes() if f.is_file() else b''
-    if len(b)>32:
-        magic,cpu,sub,kind=struct.unpack_from('<4I',b)
-        if (magic,cpu,sub&0xffffff,kind)==(0xfeedfacf,0x100000c,2,1):
+echo object_bulk
+for ((i=focus;i<${#targets[@]};i+=48)); do
+    echo "phase=batch_$i" >&3
+    "${common[@]}" -j3 "${targets[@]:i:48}" || rc=1
+done
+step=verification
+for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d || rc=1; done
+grep -Fq "arm64/BCM2837.h" startup.d || rc=1
+if xcrun nm -u startup.o > "$work/refs"; then
+    for fn in _trust_cache_runtime_init _load_static_trust_cache; do
+        grep -Eq "(^|[[:space:]])$fn$" "$work/refs" || rc=1
+    done
+else
+    rc=1
+fi
+python3 - <<'PY' >&3
+from pathlib import Path
+import hashlib,struct,sys
+names=Path('targets.list').read_text().split()
+asm=set(Path('assembly.list').read_text().split())
+def inspect(b):
+    if len(b)<32:return False
+    magic,cpu,sub,kind,count,size=struct.unpack_from('<6I',b)
+    if (magic,cpu,sub&0xffffff,kind)!=(0xfeedfacf,0x100000c,2,1):return False
+    end=32+size
+    if end>len(b) or count>size//8:return False
+    offset=32
+    segments=0
+    for _ in range(count):
+        if offset+8>end:return False
+        cmd,sz=struct.unpack_from('<II',b,offset)
+        if sz<8 or sz%8 or offset+sz>end:return False
+        if cmd==0x19:
+            if sz<72:return False
+            fileoff,filesize=struct.unpack_from('<QQ',b,offset+40)
+            nsects=struct.unpack_from('<I',b,offset+64)[0]
+            if fileoff+filesize>len(b) or sz!=72+nsects*80:return False
+            segments+=1
+        elif cmd==2:
+            if sz!=24:return False
+            symoff,nsyms,stroff,strsize=struct.unpack_from('<IIII',b,offset+8)
+            if symoff+nsyms*16>len(b) or stroff+strsize>len(b):return False
+        offset+=sz
+    return offset==end and segments>0
+if __name__=='__main__':
+    verified=set()
+    for name in names:
+        f=Path(name)
+        b=f.read_bytes() if f.is_file() else b''
+        if inspect(b):
             print(hashlib.sha256(b).hexdigest(),name,sep='  ')
-            ok+=1
-            continue
-    print('diagnostic missing or non-arm64e Mach-O object '+name)
-print('objects_verified=%d expected=%d'%(ok,len(sys.argv)-1))
-if ok!=len(sys.argv)-1:sys.exit(1)
+            verified.add(name)
+        else:
+            print('diagnostic unverified '+name)
+    print('assembly_verified=%d expected=%d'%(len(asm&verified),len(asm)))
+    print('objects_verified=%d expected=%d'%(len(verified),len(names)))
+    sys.exit(0 if len(verified)==len(names) else 1)
 PY
 test "$rc" -eq 0
 step=verified
