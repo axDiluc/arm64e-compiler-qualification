@@ -177,31 +177,35 @@ for o in objs:
     assert re.fullmatch(r'(mach|device|lockd|gssd|kextd)/\w+\.c',path),path
     group,file=path.split('/')
     groups.setdefault(group,[]).append(file)
+targets='KUNCUserNotifications.o host_notify.o ipc_tt.o vm_map.o vm_memory_entry.o vm_upl.o vm_user.o'.split()
+assert set(targets)<=set(objs)
+groups['mach']+=['host_notify_reply_user.c','vm_map_server.c','upl_server.c','vm_map_user.c','upl_user.c']
+groups['UserNotification']=['UNDRequest.c','UNDReplyServer.c']
 for group,files in groups.items():
-    pathlib.Path(group+'.inputs').write_text(' '.join(files)+'\n')
-first=['startup.o']+asm+['arm_init.o','arm_vm_init.o','dbgwrap.o','host_priv_server.o','io_map.o','lowmem_vectors.o','mach_host_server.o','machine_routines.o','vm_mte_compress.o']
-targets=list(dict.fromkeys(t for t in first+objs if t in objs))
-assert set(targets)==set(objs)
+    pathlib.Path(group+'.inputs').write_text(' '.join(dict.fromkeys(files))+'\n')
 pathlib.Path('targets.list').write_text(' '.join(targets)+'\n')
-pathlib.Path('assembly.list').write_text(' '.join(asm)+'\n')
-print('selected=%d assembly=%d generated=%d'%(len(objs),len(asm),sum(map(len,groups.values()))))
+print('selected=%d'%(len(targets)))
+
 PY
 read -ra targets < targets.list
 step=mig
 line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
 flags="${line#export CONFIG_DEFINES = }"
 rc=0
-for g in mach device gssd kextd lockd; do
+for g in mach UserNotification; do
     if [ ! -s "$g.inputs" ]; then continue; fi
     mkdir -p "$cfg/$g"
     read -ra inputs < "$g.inputs"
     make -k -C "$cfg/$g" -f "$S/osfmk/$g/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/$g/" RELATIVE_SOURCE_PATH="./osfmk/$g/" TARGET="$cfg/$g/" OBJPATH="$obj" "${inputs[@]}" || rc=1
 done
+for h in mach/host_notify_reply.h mach/vm_map_server.h mach/upl_server.h UserNotification/UNDRequest.h UserNotification/UNDReplyServer.h; do
+    if test -s "$h"; then shasum -a 256 "$h" >&3; else echo "diagnostic missing $h" >&3; rc=1; fi
+done
 step=batch
 for f in "${targets[@]}"; do test ! -e "$f"; done
 for ((i=0;i<${#targets[@]};i+=40)); do
     echo "phase=batch_$i" >&3
-    make -k -j2 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=-Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]:i:40}" || rc=1
+    make -k -j1 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=-Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]:i:40}" || rc=1
 done
 python3 - "${targets[@]}" <<'PY' >&3
 import hashlib,pathlib,struct,sys
@@ -220,13 +224,4 @@ print('objects_verified=%d expected=%d'%(ok,len(sys.argv)-1))
 if ok!=len(sys.argv)-1:sys.exit(1)
 PY
 test "$rc" -eq 0
-step=dependencies
-for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d; done
-echo 'headers_verified=5' >&3
-grep -Fq "arm64/BCM2837.h" startup.d
-echo board_dependency_verified=1 >&3
-step=references
-xcrun nm -u startup.o > "$work/refs"
-for fn in _trust_cache_runtime_init _load_static_trust_cache; do grep -Eq "(^|[[:space:]])$fn$" "$work/refs"; done
-echo 'external_references_verified=2' >&3
 step=verified
