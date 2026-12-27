@@ -98,8 +98,11 @@ done <<'INPUTS'
 5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b  LICENSE
 aee609b3a399a34aecd1fdff8a96622ab520b531bc981a9bd8e1f45c458e3adf  patches/xnu-12377/bcm2837-machine-config.patch
 3e639e6549c6fc56599d95c4a84ae5ee6123628108ece5976c30e65c19659dee  patches/xnu-12377/apple-only-cpu-tunables.patch
+5aa6607f97c3f823a94dd67df7cf14a0c2a27cfa435513ab29bc7a33f9bda500  patches/xnu-12377/source-machine-layer.patch
 3d1a22541d38519be6fac6e9ef5b795d35bcfba2cfb4181e0dce1d0fa3ec75df  patches/xnu-12377/no-apple-cpu-counters.patch
+78c2bd61a204ae682f878bc498d98cd0b7bec4ff56ef9eb69e3b036fdd1aaf7e  patches/xnu-12377/apple-only-core-type.patch
 742dcded530a5ea7fa73e74959b5d0e42186c94776312cec90872a334a7c7362  profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch
+f182317b88d22160938c605582655a4b396a29064cb8e0eebf806c94881c0f64  profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-target-kernel.patch
 INPUTS
 cd "$work"
 
@@ -215,7 +218,7 @@ pathlib.Path('selection.sha256').write_text(digest+'\n')
 pathlib.Path('focus.count').write_text(str(len(focus))+'\n')
 print('selected=%d assembly=%d focus=%d'%(len(targets),len(asm),len(focus)))
 print('selection_sha256='+digest)
-assert digest=='93350006a5b203af205bdd4b811cd776425a725bad5e5d24b5dcbd14b8bcf13b'
+assert digest=='c1f68ba303368c84021e603c9e8093cf03de4646c708aaed58d5d2e7f6bb484d'
 PY
 read -ra targets < targets.list
 step=mig

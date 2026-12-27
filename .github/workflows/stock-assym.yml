@@ -1,7 +1,7 @@
 name: BCM2837 XNU arm64e cross-compile on Intel
 on:
   push:
-    branches: [bcm-unified-12377-b]
+    branches: [bcm-unified-12377-c]
 permissions:
   contents: read
 jobs:
