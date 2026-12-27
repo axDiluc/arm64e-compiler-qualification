@@ -33,7 +33,10 @@ uname -m >&3
 xcodebuild -version >&3
 xcrun clang --version | head -1 >&3
 xcrun --sdk macosx --show-sdk-version >&3
-sdk=$(cd "$(xcrun --sdk macosx --show-sdk-path)" && pwd -P)
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+sdkVersion=$(xcrun --sdk macosx --show-sdk-version)
+test -d "$sdk" && test -n "$sdkVersion"
+test "$(xcrun --sdk "$sdk" --show-sdk-version)" = "$sdkVersion"
 step=cross_target
 printf "%s\n" "int cross_target;" | xcrun --sdk macosx clang -arch arm64e -x c -c - -o cross.o
 test "$(xcrun lipo -archs cross.o | xargs)" = arm64e
@@ -53,18 +56,24 @@ S="$work/xnu-$pin"
 A="$work/AvailabilityVersions-$av"
 test -s "$S/APPLE_LICENSE"
 step=availability
-# Keep the installed SDK untouched. Install Apple availability headers into a private SDK copy.
-sdkcopy="$work/MacOSX.sdk"
-
-ditto "$sdk" "$sdkcopy"
-chmod -R u+w "$sdkcopy"
-cmake -S "$A" -B "$work/av" -G Ninja -DSRCROOT="$A" -DOBJROOT="$work/av" -DSYMROOT="$work/av" -DDSTROOT="$sdkcopy" -DDRIVERKIT=0 -DINSTALL_KERNEL_HEADERS=1
+# Stage only Apple AvailabilityVersions outside the installed Xcode SDK.
+export AV_ROOT="$work/availability-root"
+mkdir -p "$AV_ROOT"
+cmake -S "$A" -B "$work/av" -G Ninja -DSRCROOT="$A" -DOBJROOT="$work/av" -DSYMROOT="$work/av" -DDSTROOT="$AV_ROOT" -DDRIVERKIT=0 -DINSTALL_KERNEL_HEADERS=1
 cmake --build "$work/av" --target install --parallel 2
-test -x "$sdkcopy/usr/local/libexec/availability.pl"
+test -x "$AV_ROOT/usr/local/libexec/availability.pl"
 export SRCROOT="$S" OBJROOT="$work/obj" SYMROOT="$work/sym" DSTROOT="$work/headers"
 export PLATFORM=MacOSX PLATFORM_FOR_CONFIG=MacOSX
 mkdir -p "$OBJROOT" "$SYMROOT" "$DSTROOT"
-opts=(SDKROOT="$sdkcopy" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=T8101
+# This prerequisite is a pathname in bsd/sys/Makefile. Only its first argument changes.
+cat >"$work/alias-generator" <<'GENERATOR'
+#!/bin/bash
+set -eu
+test "$#" -eq 2
+exec "$SRCROOT/bsd/sys/make_symbol_aliasing.sh" "$AV_ROOT" "$2"
+GENERATOR
+chmod 700 "$work/alias-generator"
+opts=(SDKROOT=macosx SDKVERSION="$sdkVersion" MAKE_SYMBOL_ALIASING="$work/alias-generator" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=T8101
  SRCROOT="$S" OBJROOT="$OBJROOT" SYMROOT="$SYMROOT" DSTROOT="$DSTROOT"
  RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 MAKEJOBS=-j2 VERBOSE=YES BUILD_LTO=0)
 step=installhdrs
