@@ -105,4 +105,27 @@ print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
 if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
 PY
 shasum -a 256 genassym.o assym.s >&3
+step=assembly
+targets=(WKdmDecompress_16k.o WKdmCompress_16k.o WKdmDecompress_4k.o WKdmCompress_4k.o WKdmData.o lz4_decode_arm64.o lz4_encode_arm64.o bcopy.o bzero.o data.o memcmp_zero.o strnlen.o strncmp.o commpage_asm.o platform_tests_asm.o alternate_debugger_asm.o sha256_compress_arm64.o)
+test "${#targets[@]}" -eq 17
+for f in "${targets[@]}"; do test ! -e "$f"; done
+rc=0
+make -C "$cfg" -f "$cfg/Makefile" -k -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]}" || rc=$?
+python3 - "${targets[@]}" <<'PY' >&3
+import hashlib,pathlib,struct,sys
+ok=0
+for name in sys.argv[1:]:
+    f=pathlib.Path(name)
+    b=f.read_bytes() if f.is_file() else b''
+    if len(b)>32:
+        magic,cpu,sub,kind=struct.unpack_from('<4I',b)
+        if (magic,cpu,sub&0xffffff,kind)==(0xfeedfacf,0x100000c,2,1):
+            print(hashlib.sha256(b).hexdigest(),name,sep='  ')
+            ok+=1
+            continue
+    print('diagnostic missing or non-arm64e Mach-O object '+name)
+print('objects_verified=%d expected=17'%ok)
+if ok!=17:sys.exit(1)
+PY
+test "$rc" -eq 0
 step=verified
