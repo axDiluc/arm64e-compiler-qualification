@@ -16,14 +16,21 @@ finish() {
         shasum -a 256 "$log" | awk '{print "log-sha256=" $1}' >&3
         python3 - "$log" <<'PY' >&3
 import re,sys
-lines=open(sys.argv[1],errors='replace').read().splitlines()
 import collections
-counts=collections.Counter(re.findall(r'\[(-W[a-zA-Z0-9_-]+)\]', '\n'.join(l for l in lines if 'warning:' in l)))
+counts=collections.Counter()
+errors={}
+total=0
+pattern=re.compile(r'error:|not found|No such file|unable to find|missing separator|No rule to make|Error [0-9]+|Undefined symbols|unknown argument|not executable|failed to|CMake Error',re.I)
+for l in open(sys.argv[1],errors='replace'):
+    if 'warning:' in l:
+        counts.update(re.findall(r'\[(-W[a-zA-Z0-9_-]+)\]',l))
+    if pattern.search(l):
+        total+=1
+        if not l.startswith('make') and len(errors)<45:errors[l.rstrip()]=1
 for flag,count in counts.most_common(20):
     print('warning_category %s %d'%(flag,count))
-errors=[l for l in lines if re.search(r'error:|not found|No such file|unable to find|missing separator|No rule to make|Error [0-9]+|Undefined symbols|unknown argument|not executable|failed to|CMake Error',l,re.I)]
-print('diagnostics=%d'%len(errors))
-for s in errors[:35]:
+print('diagnostics=%d'%total)
+for s in errors:
     s=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',s)
     print('diagnostic '+re.sub(r'[^A-Za-z0-9_.,() <>:=/+-]','?',s[:215]))
 PY
@@ -153,12 +160,49 @@ d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Ret
 bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
 CHECK
 cd "$cfg"
-echo phase=isolated_startup >&3
-step=isolated_startup
-targets=(startup.o)
-test ! -e startup.o
+step=selection
+python3 - "$cfg/Makefile" <<'PY' >&3
+import re,pathlib,sys
+m=pathlib.Path(sys.argv[1]).read_text().replace('\\\n',' ')
+def get(k):
+    return re.search('^'+k+'=(.*)',m,re.M)[1].split()
+objs=get('OBJS')
+asm=get('SOBJS')
+assert len(set(objs))==len(objs) and all(re.fullmatch(r'[a-zA-Z0-9_]+\.o',o) for o in objs)
+assert set(get('COBJS')+asm)==set(objs)
+groups={}
+for o in objs:
+    path=re.search('^'+re.escape(o)+r':\s+(\S+)',m,re.M)[1]
+    if path.startswith('$(SOURCE_DIR)/'):continue
+    assert re.fullmatch(r'(mach|device|lockd|gssd|kextd)/\w+\.c',path),path
+    group,file=path.split('/')
+    groups.setdefault(group,[]).append(file)
+for group,files in groups.items():
+    pathlib.Path(group+'.inputs').write_text(' '.join(files)+'\n')
+first=['startup.o']+asm+['arm_init.o','arm_vm_init.o','dbgwrap.o','host_priv_server.o','io_map.o','lowmem_vectors.o','mach_host_server.o','machine_routines.o','vm_mte_compress.o']
+targets=list(dict.fromkeys(t for t in first+objs if t in objs))
+assert set(targets)==set(objs)
+pathlib.Path('targets.list').write_text(' '.join(targets)+'\n')
+pathlib.Path('assembly.list').write_text(' '.join(asm)+'\n')
+print('selected=%d assembly=%d generated=%d'%(len(objs),len(asm),sum(map(len,groups.values()))))
+PY
+read -ra targets < targets.list
+step=mig
+line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
+flags="${line#export CONFIG_DEFINES = }"
 rc=0
-make -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" 'CFLAGS_EXTRA=-Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable' "startup.o_INCFLAGS=-idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ startup.o || rc=$?
+for g in mach device gssd kextd lockd; do
+    if [ ! -s "$g.inputs" ]; then continue; fi
+    mkdir -p "$cfg/$g"
+    read -ra inputs < "$g.inputs"
+    make -k -C "$cfg/$g" -f "$S/osfmk/$g/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/$g/" RELATIVE_SOURCE_PATH="./osfmk/$g/" TARGET="$cfg/$g/" OBJPATH="$obj" "${inputs[@]}" || rc=1
+done
+step=batch
+for f in "${targets[@]}"; do test ! -e "$f"; done
+for ((i=0;i<${#targets[@]};i+=40)); do
+    echo "phase=batch_$i" >&3
+    make -k -j2 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=-Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]:i:40}" || rc=1
+done
 python3 - "${targets[@]}" <<'PY' >&3
 import hashlib,pathlib,struct,sys
 ok=0
@@ -172,8 +216,8 @@ for name in sys.argv[1:]:
             ok+=1
             continue
     print('diagnostic missing or non-arm64e Mach-O object '+name)
-print('objects_verified=%d expected=1'%ok)
-if ok!=1:sys.exit(1)
+print('objects_verified=%d expected=%d'%(ok,len(sys.argv)-1))
+if ok!=len(sys.argv)-1:sys.exit(1)
 PY
 test "$rc" -eq 0
 step=dependencies
