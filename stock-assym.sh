@@ -80,6 +80,7 @@ chmod 700 "$work/alias-generator"
 opts=(SDKROOT=macosx SDKVERSION="$sdkVersion" MAKE_SYMBOL_ALIASING="$work/alias-generator" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=T8101
  SRCROOT="$S" OBJROOT="$OBJROOT" SYMROOT="$SYMROOT" DSTROOT="$DSTROOT"
  RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 MAKEJOBS=-j2 VERBOSE=YES BUILD_LTO=0)
+echo phase=installhdrs >&3
 step=installhdrs
 make -C "$S" -j2 "${opts[@]}" installhdrs
 test -x "$OBJROOT/SETUP/config/config"
@@ -109,6 +110,7 @@ print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
 if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
 PY
 shasum -a 256 genassym.o assym.s >&3
+echo phase=public_headers >&3
 step=public_headers
 pin_old=aca3beaa3dfbd42498b42c5e5ce20a938e6554e5
 base=https://raw.githubusercontent.com/apple-oss-distributions/xnu/$pin_old
@@ -129,6 +131,7 @@ d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Ret
 bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
 CHECK
 cd "$cfg"
+echo phase=isolated_startup >&3
 step=isolated_startup
 targets=(startup.o)
 test ! -e startup.o

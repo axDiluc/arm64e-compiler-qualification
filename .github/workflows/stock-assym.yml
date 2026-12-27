@@ -1,7 +1,7 @@
 name: Stock XNU arm64e cross-compile on Intel
 on:
   push:
-    branches: [isolated-startup-12377-a]
+    branches: [isolated-startup-12377-b]
 permissions:
   contents: read
 jobs:
@@ -15,4 +15,4 @@ jobs:
           persist-credentials: false
       - name: Compile stock genassym and verify isolated startup object with older headers
         shell: bash
-        run: bash stock-assym.sh
+        run: python3 -c 'import subprocess; subprocess.run(["bash","stock-assym.sh"], timeout=960, check=True)'
