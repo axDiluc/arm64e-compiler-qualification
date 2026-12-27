@@ -19,7 +19,7 @@ import re,sys
 lines=open(sys.argv[1],errors='replace').read().splitlines()
 errors=[l for l in lines if re.search(r'error:|not found|No such file|unable to find|missing separator|No rule to make|Error [0-9]+|Undefined symbols|unknown argument|not executable|failed to|CMake Error',l,re.I)]
 print('diagnostics=%d'%len(errors))
-for s in errors[:14]:
+for s in errors[:35]:
     s=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',s)
     print('diagnostic '+re.sub(r'[^A-Za-z0-9_.,() <>:=/+-]','?',s[:215]))
 PY
@@ -116,7 +116,7 @@ targets=(arm_init.o arm_vm_init.o dbgwrap.o host_priv_server.o io_map.o lowmem_v
 test "${#targets[@]}" -eq 10
 for f in "${targets[@]}"; do test ! -e "$f"; done
 rc=0
-make -C "$cfg" -f "$cfg/Makefile" -k -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]}" || rc=$?
+make -C "$cfg" -f "$cfg/Makefile" -k -j1 "${opts[@]}" CFLAGS_EXTRA=-Wno-error=missing-include-dirs SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]}" || rc=$?
 python3 - "${targets[@]}" <<'PY' >&3
 import hashlib,pathlib,struct,sys
 ok=0

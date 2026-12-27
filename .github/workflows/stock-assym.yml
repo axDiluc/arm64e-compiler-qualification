@@ -1,7 +1,7 @@
 name: Stock XNU arm64e cross-compile on Intel
 on:
   push:
-    branches: [stock-osfmk10-intel-12377-a]
+    branches: [stock-osfmk10-intel-12377-b]
 permissions:
   contents: read
 jobs:
