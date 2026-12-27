@@ -1,13 +1,13 @@
-name: Stock XNU assym compile probe
+name: Stock XNU arm64e cross-compile on Intel
 on:
   push:
-    branches: [stock-assym-12377-once]
+    branches: [stock-assym-intel-12377]
 permissions:
   contents: read
 jobs:
   compile:
     if: github.event.created == true && github.run_attempt == 1
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

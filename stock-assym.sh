@@ -1,7 +1,7 @@
 #!/bin/bash
 # One compile-only check of upstream XNU. No linking or target execution.
 set -euo pipefail
-test "$(uname -m)" = arm64
+test "$(uname -m)" = x86_64
 export LC_ALL=C
 work=$(mktemp -d "$RUNNER_TEMP/stock.XXXXXX")
 cd "$work"
@@ -29,10 +29,15 @@ PY
 trap finish EXIT
 exec >"$log" 2>&1
 if [ -d /Applications/Xcode_26.6.app ]; then export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer; fi
+uname -m >&3
 xcodebuild -version >&3
 xcrun clang --version | head -1 >&3
 xcrun --sdk macosx --show-sdk-version >&3
 sdk=$(cd "$(xcrun --sdk macosx --show-sdk-path)" && pwd -P)
+step=cross_target
+printf "%s\n" "int cross_target;" | xcrun --sdk macosx clang -arch arm64e -x c -c - -o cross.o
+xcrun lipo -verify_arch arm64e cross.o
+echo "arm64e-object-sha256=$(shasum -a 256 cross.o | cut -c1-64)" >&3
 step=sources
 fetch() {
     curl -fsSL --retry 2 --max-time 150 --proto '=https' --proto-redir '=https' "https://codeload.github.com/apple-oss-distributions/$1/tar.gz/$2" -o "$1.tar.gz"
