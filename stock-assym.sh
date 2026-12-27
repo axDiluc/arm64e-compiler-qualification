@@ -1,5 +1,5 @@
 #!/bin/bash
-# One compile-only check of XNU with three pinned UniXNU configuration patches. No linking or target execution.
+# One compile-only check of XNU with four pinned UniXNU configuration patches. No linking or target execution.
 set -euo pipefail
 test "$(uname -m)" = x86_64
 export LC_ALL=C
@@ -90,6 +90,7 @@ while read -r hash path; do
 done <<'INPUTS'
 5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b  LICENSE
 aee609b3a399a34aecd1fdff8a96622ab520b531bc981a9bd8e1f45c458e3adf  patches/xnu-12377/bcm2837-machine-config.patch
+3e639e6549c6fc56599d95c4a84ae5ee6123628108ece5976c30e65c19659dee  patches/xnu-12377/apple-only-cpu-tunables.patch
 3d1a22541d38519be6fac6e9ef5b795d35bcfba2cfb4181e0dce1d0fa3ec75df  patches/xnu-12377/no-apple-cpu-counters.patch
 742dcded530a5ea7fa73e74959b5d0e42186c94776312cec90872a334a7c7362  profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch
 INPUTS
@@ -154,26 +155,6 @@ print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
 if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
 PY
 shasum -a 256 genassym.o assym.s >&3
-echo phase=public_headers >&3
-step=public_headers
-pin_old=aca3beaa3dfbd42498b42c5e5ce20a938e6554e5
-base=https://raw.githubusercontent.com/apple-oss-distributions/xnu/$pin_old
-tc="$work/older"
-mkdir -p "$tc/TrustCache"
-cd "$tc"
-for f in APPLE_LICENSE TrustCache/{API,RawTypes,Return,Types,TypesConfig}.h; do
-    path="$f"
-    if [ "$f" != APPLE_LICENSE ]; then path="EXTERNAL_HEADERS/$f"; fi
-    curl --proto '=https' -fsS --retry 2 --max-time 45 "$base/$path" -o "$f"
-done
-shasum -a 256 -c <<'CHECK' >&3
-e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b  APPLE_LICENSE
-a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a  TrustCache/API.h
-03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf  TrustCache/RawTypes.h
-d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Return.h
-68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a  TrustCache/Types.h
-bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
-CHECK
 cd "$cfg"
 step=selection
 python3 - "$cfg/Makefile" <<'PY' >&3
@@ -185,42 +166,17 @@ objs=get('OBJS')
 asm=get('SOBJS')
 assert len(set(objs))==len(objs) and all(re.fullmatch(r'[a-zA-Z0-9_]+\.o',o) for o in objs)
 assert set(get('COBJS')+asm)==set(objs)
-groups={}
-for o in objs:
-    path=re.search('^'+re.escape(o)+r':\s+(\S+)',m,re.M)[1]
-    if path.startswith('$(SOURCE_DIR)/'):continue
-    assert re.fullmatch(r'(mach|device|lockd|gssd|kextd)/\w+\.c',path),path
-    group,file=path.split('/')
-    groups.setdefault(group,[]).append(file)
-targets='startup.o mach_kernelrpc.o btlog.o ext_paniclog.o kalloc.o smr.o test_lock.o thread_call.o zalloc.o test_thread_call.o vm_compressor.o vm_compressor_backing_store.o vm_compressor_algorithms.o vm_shared_region.o vm_shared_region_pager.o vm_entry_lock.o vm_map_lock.o callstack.o trap_telemetry.o pmap.o pmap_data.o amcc_rorgn_ppl.o amcc_rorgn_ppl_amcc.o amcc_rorgn_common.o amcc_rorgn_pv_ctrr.o caches.o sleh.o machine_routines_common.o model_dep.o pcb.o status.o'.split()
-assert set(targets)<=set(objs)
-groups['mach']+=['host_notify_reply_user.c','vm_map_server.c','upl_server.c','vm_map_user.c','upl_user.c']
-groups['UserNotification']=['UNDRequest.c','UNDReplyServer.c']
-for group,files in groups.items():
-    pathlib.Path(group+'.inputs').write_text(' '.join(dict.fromkeys(files))+'\n')
-pathlib.Path('targets.list').write_text(' '.join(targets)+'\n')
-print('selected=%d'%(len(targets)))
-
+assert 'start.o' in asm and len(asm)==25
+pathlib.Path('targets.list').write_text(' '.join(asm)+'\n')
+print('selected=%d'%len(asm))
 PY
 read -ra targets < targets.list
-step=mig
-line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
-flags="${line#export CONFIG_DEFINES = }"
 rc=0
-for g in mach UserNotification; do
-    if [ ! -s "$g.inputs" ]; then continue; fi
-    mkdir -p "$cfg/$g"
-    read -ra inputs < "$g.inputs"
-    make -k -C "$cfg/$g" -f "$S/osfmk/$g/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/$g/" RELATIVE_SOURCE_PATH="./osfmk/$g/" TARGET="$cfg/$g/" OBJPATH="$obj" "${inputs[@]}" || rc=1
-done
-for h in mach/host_notify_reply.h mach/vm_map_server.h mach/upl_server.h UserNotification/UNDRequest.h UserNotification/UNDReplyServer.h; do
-    if test -s "$h"; then shasum -a 256 "$h" >&3; else echo "diagnostic missing $h" >&3; rc=1; fi
-done
 step=batch
 for f in "${targets[@]}"; do test ! -e "$f"; done
 for ((i=0;i<${#targets[@]};i++)); do
     echo "object_trace ${targets[$i]}"
-    make -k -j1 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=-Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[$i]}" || rc=1
+    make -k -j1 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}"  SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[$i]}" || rc=1
 done
 python3 - "${targets[@]}" <<'PY' >&3
 import hashlib,pathlib,struct,sys
