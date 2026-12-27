@@ -36,7 +36,7 @@ xcrun --sdk macosx --show-sdk-version >&3
 sdk=$(cd "$(xcrun --sdk macosx --show-sdk-path)" && pwd -P)
 step=cross_target
 printf "%s\n" "int cross_target;" | xcrun --sdk macosx clang -arch arm64e -x c -c - -o cross.o
-xcrun lipo -verify_arch arm64e cross.o
+test "$(xcrun lipo -archs cross.o | xargs)" = arm64e
 echo "arm64e-object-sha256=$(shasum -a 256 cross.o | cut -c1-64)" >&3
 step=sources
 fetch() {
