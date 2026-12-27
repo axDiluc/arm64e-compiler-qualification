@@ -1,7 +1,7 @@
 name: BCM2837 XNU arm64e cross-compile on Intel
 on:
   push:
-    branches: [bcm-mig-12377-a]
+    branches: [bcm-layout-12377-a]
 permissions:
   contents: read
 jobs:
@@ -13,6 +13,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compile BCM2837 genassym and verify seven MIG consumers
+      - name: Compile BCM2837 genassym and verify OSFMK targets with consistent address layout
         shell: bash
         run: python3 -c 'import subprocess; subprocess.run(["bash","stock-assym.sh"], timeout=960, check=True)'

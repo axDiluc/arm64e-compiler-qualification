@@ -21,7 +21,15 @@ counts=collections.Counter()
 errors={}
 total=0
 pattern=re.compile(r'error:|not found|No such file|unable to find|missing separator|No rule to make|Error [0-9]+|Undefined symbols|unknown argument|not executable|failed to|CMake Error',re.I)
+target=None
+seen=set()
 for l in open(sys.argv[1],errors='replace'):
+    if re.fullmatch(r'object_trace \w+\.o\n',l):
+        target=l.split()[1]
+    if target and target not in seen and ('error:' in l or 'No rule to make' in l):
+        seen.add(target)
+        msg=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',l.rstrip())
+        print('diagnostic first '+target+' '+re.sub(r'[^A-Za-z0-9_.,() <>:=/+-]','?',msg[:200]))
     if 'warning:' in l:
         counts.update(re.findall(r'\[(-W[a-zA-Z0-9_-]+)\]',l))
     if pattern.search(l):
@@ -105,7 +113,7 @@ test "$#" -eq 2
 exec "$SRCROOT/bsd/sys/make_symbol_aliasing.sh" "$AV_ROOT" "$2"
 GENERATOR
 chmod 700 "$work/alias-generator"
-opts=(SDKROOT=macosx SDKVERSION="$sdkVersion" MAKE_SYMBOL_ALIASING="$work/alias-generator" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=BCM2837
+opts=(ARM64_LARGE_MEMORY=0 ARM64_LINK_ADDR=0xfffffff007004000 ARM64_PLKSEG_ADDR=0xfffffff004004000 SDKROOT=macosx SDKVERSION="$sdkVersion" MAKE_SYMBOL_ALIASING="$work/alias-generator" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=BCM2837
  SRCROOT="$S" OBJROOT="$OBJROOT" SYMROOT="$SYMROOT" DSTROOT="$DSTROOT"
  RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 MAKEJOBS=-j2 VERBOSE=YES BUILD_LTO=0)
 echo phase=installhdrs >&3
@@ -125,6 +133,13 @@ test -s "$cfg/Makefile"
 echo phase=genassym >&3
 step=genassym
 make -C "$cfg" -f "$cfg/Makefile" -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ assym.s
+step=layout
+python3 - "$log" <<'PY' >&3
+import sys
+lines=[x for x in open(sys.argv[1],errors='replace') if 'genassym.c' in x and '-S ' in x]
+assert any('-UARM_LARGE_MEMORY ' in x and '-DVM_KERNEL_LINK_ADDRESS=0xfffffff007004000' in x and '-DARM_LARGE_MEMORY=1' not in x for x in lines)
+print('layout_verified=1')
+PY
 step=validation
 cd "$cfg"
 test -s genassym.o && test -s assym.s
@@ -177,7 +192,7 @@ for o in objs:
     assert re.fullmatch(r'(mach|device|lockd|gssd|kextd)/\w+\.c',path),path
     group,file=path.split('/')
     groups.setdefault(group,[]).append(file)
-targets='KUNCUserNotifications.o host_notify.o ipc_tt.o vm_map.o vm_memory_entry.o vm_upl.o vm_user.o'.split()
+targets='startup.o mach_kernelrpc.o btlog.o ext_paniclog.o kalloc.o smr.o test_lock.o thread_call.o zalloc.o test_thread_call.o vm_compressor.o vm_compressor_backing_store.o vm_compressor_algorithms.o vm_shared_region.o vm_shared_region_pager.o vm_entry_lock.o vm_map_lock.o callstack.o trap_telemetry.o pmap.o pmap_data.o amcc_rorgn_ppl.o amcc_rorgn_ppl_amcc.o amcc_rorgn_common.o amcc_rorgn_pv_ctrr.o caches.o sleh.o machine_routines_common.o model_dep.o pcb.o status.o'.split()
 assert set(targets)<=set(objs)
 groups['mach']+=['host_notify_reply_user.c','vm_map_server.c','upl_server.c','vm_map_user.c','upl_user.c']
 groups['UserNotification']=['UNDRequest.c','UNDReplyServer.c']
@@ -203,9 +218,9 @@ for h in mach/host_notify_reply.h mach/vm_map_server.h mach/upl_server.h UserNot
 done
 step=batch
 for f in "${targets[@]}"; do test ! -e "$f"; done
-for ((i=0;i<${#targets[@]};i+=40)); do
-    echo "phase=batch_$i" >&3
-    make -k -j1 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=-Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]:i:40}" || rc=1
+for ((i=0;i<${#targets[@]};i++)); do
+    echo "object_trace ${targets[$i]}"
+    make -k -j1 -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=-Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[$i]}" || rc=1
 done
 python3 - "${targets[@]}" <<'PY' >&3
 import hashlib,pathlib,struct,sys
