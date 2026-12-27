@@ -1,0 +1,94 @@
+#!/bin/bash
+# One compile-only check of upstream XNU. No linking or target execution.
+set -euo pipefail
+test "$(uname -m)" = arm64
+export LC_ALL=C
+work=$(mktemp -d "$RUNNER_TEMP/stock.XXXXXX")
+cd "$work"
+step=toolchain
+log="$work/build.log"
+exec 3>&1
+finish() {
+    rc=$?
+    trap - EXIT
+    printf 'stage=%s exit=%s\n' "$step" "$rc" >&3
+    if [ -f "$log" ]; then
+        shasum -a 256 "$log" | awk '{print "log-sha256=" $1}' >&3
+        python3 - "$log" <<'PY' >&3
+import re,sys
+lines=open(sys.argv[1],errors='replace').read().splitlines()
+errors=[l for l in lines if re.search(r'error:|not found|No such file|unable to find|missing separator|No rule to make|Error [0-9]+|Undefined symbols|unknown argument|not executable|failed to|CMake Error',l,re.I)]
+print('diagnostics=%d'%len(errors))
+for s in errors[:14]:
+    s=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',s)
+    print('diagnostic '+re.sub(r'[^A-Za-z0-9_.,() <>:=/+-]','?',s[:215]))
+PY
+    fi
+    exit "$rc"
+}
+trap finish EXIT
+exec >"$log" 2>&1
+if [ -d /Applications/Xcode_26.6.app ]; then export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer; fi
+xcodebuild -version >&3
+xcrun clang --version | head -1 >&3
+xcrun --sdk macosx --show-sdk-version >&3
+sdk=$(cd "$(xcrun --sdk macosx --show-sdk-path)" && pwd -P)
+step=sources
+fetch() {
+    curl -fsSL --retry 2 --max-time 150 --proto '=https' --proto-redir '=https' "https://codeload.github.com/apple-oss-distributions/$1/tar.gz/$2" -o "$1.tar.gz"
+    printf '%s  %s.tar.gz\n' "$3" "$1" | shasum -a 256 -c -
+    shasum -a 256 "$1.tar.gz" >&3
+    tar -xzf "$1.tar.gz"
+}
+pin=ac9718fb1af618d5ce8678d0dc6e8a58f252216f
+av=933f9360f1b70dfbda5548386a3d65e0358b4f7d
+fetch xnu "$pin" 577f4a220304296332e28c802779e7b5e6a27a46812315aacf61c0269a03e12a
+fetch AvailabilityVersions "$av" 471876411d4a01b2f69236cb6d915fcd8d7cb1c1a6190efa2c76edad6cdb1ef1
+S="$work/xnu-$pin"
+A="$work/AvailabilityVersions-$av"
+test -s "$S/APPLE_LICENSE"
+step=availability
+# Keep the installed SDK untouched. Install Apple availability headers into a private SDK copy.
+sdkcopy="$work/MacOSX.sdk"
+
+ditto "$sdk" "$sdkcopy"
+chmod -R u+w "$sdkcopy"
+cmake -S "$A" -B "$work/av" -G Ninja -DSRCROOT="$A" -DOBJROOT="$work/av" -DSYMROOT="$work/av" -DDSTROOT="$sdkcopy" -DDRIVERKIT=0 -DINSTALL_KERNEL_HEADERS=1
+cmake --build "$work/av" --target install --parallel 2
+test -x "$sdkcopy/usr/local/libexec/availability.pl"
+export SRCROOT="$S" OBJROOT="$work/obj" SYMROOT="$work/sym" DSTROOT="$work/headers"
+export PLATFORM=MacOSX PLATFORM_FOR_CONFIG=MacOSX
+mkdir -p "$OBJROOT" "$SYMROOT" "$DSTROOT"
+opts=(SDKROOT="$sdkcopy" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=T8101
+ SRCROOT="$S" OBJROOT="$OBJROOT" SYMROOT="$SYMROOT" DSTROOT="$DSTROOT"
+ RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 MAKEJOBS=-j2 VERBOSE=YES BUILD_LTO=0)
+step=installhdrs
+make -C "$S" -j2 "${opts[@]}" installhdrs
+test -x "$OBJROOT/SETUP/config/config"
+test -x "$OBJROOT/SETUP/replacecontents/replacecontents"
+export CURRENT_KERNEL_CONFIG=DEVELOPMENT CURRENT_ARCH_CONFIG=ARM64 CURRENT_MACHINE_CONFIG=T8101 CURRENT_BUILD_CONFIG='DEVELOPMENT^ARM64^T8101'
+export CURRENT_KERNEL_CONFIG_LC=development CURRENT_ARCH_CONFIG_LC=arm64 CURRENT_MACHINE_CONFIG_LC=t8101
+obj="$OBJROOT/DEVELOPMENT_ARM64_T8101"
+dest="$obj/osfmk"
+cfg="$dest/DEVELOPMENT"
+mkdir -p "$cfg"
+step=configuration
+make -C "$dest" -f "$S/osfmk/conf/Makefile" "${opts[@]}" SOURCE="$S/osfmk/conf" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/conf/ "$cfg/Makefile"
+test -s "$cfg/Makefile"
+step=genassym
+make -C "$cfg" -f "$cfg/Makefile" -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ assym.s
+step=validation
+cd "$cfg"
+test -s genassym.o && test -s assym.s
+grep 'genassym.c' "$log" | grep -E -- '-arch arm64e|-target arm64e' | grep -- '-S ' >/dev/null
+python3 - <<'PY' >&3
+import re
+a=open('genassym.o').read()
+s=open('assym.s').read()
+markers=set(re.findall(r'(?m)^\s*DEFINITION__define__(\w+):',a))
+pairs=dict(re.findall(r'(?m)^#define\s+(\w+)_NUM\s+(-?\d+)\s*$',s))
+print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
+if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
+PY
+shasum -a 256 genassym.o assym.s >&3
+step=verified
