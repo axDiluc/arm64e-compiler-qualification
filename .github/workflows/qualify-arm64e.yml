@@ -1,0 +1,36 @@
+name: Qualify Apple Clang authenticated-null schema (compile-only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect runner toolchain
+        shell: bash
+        run: |
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun clang --version
+      - name: Compile-only semantic qualification
+        shell: bash
+        run: |
+          cd compiler-qualification
+          QUAL_CLANG="$(xcrun --find clang)" bash run-qualification.sh probe-result
+      - name: Print synthetic diagnostic evidence
+        if: always()
+        shell: bash
+        run: |
+          cd compiler-qualification/probe-result
+          for file in compiler.txt qualification.json control-syntax.log auth-null-syntax.log control.ll auth-null.ll control.s auth-null.s; do
+            if [ -f "$file" ]; then
+              printf '\n--- %s ---\n' "$file"
+              cat "$file"
+            fi
+          done
