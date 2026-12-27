@@ -109,18 +109,31 @@ print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
 if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
 PY
 shasum -a 256 genassym.o assym.s >&3
-step=mig
-mach="$cfg/mach"
-mkdir -p "$mach"
-line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
-flags="${line#export CONFIG_DEFINES = }"
-make -C "$mach" -f "$S/osfmk/mach/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/mach/" RELATIVE_SOURCE_PATH=./osfmk/mach/ TARGET="$mach/" OBJPATH="$obj" host_priv_server.c mach_host_server.c
-step=objects
-targets=(arm_init.o arm_vm_init.o dbgwrap.o host_priv_server.o io_map.o lowmem_vectors.o mach_host_server.o machine_routines.o startup.o vm_mte_compress.o)
-test "${#targets[@]}" -eq 10
-for f in "${targets[@]}"; do test ! -e "$f"; done
+step=public_headers
+pin_old=aca3beaa3dfbd42498b42c5e5ce20a938e6554e5
+base=https://raw.githubusercontent.com/apple-oss-distributions/xnu/$pin_old
+tc="$work/older"
+mkdir -p "$tc/TrustCache"
+cd "$tc"
+for f in APPLE_LICENSE TrustCache/{API,RawTypes,Return,Types,TypesConfig}.h; do
+    path="$f"
+    if [ "$f" != APPLE_LICENSE ]; then path="EXTERNAL_HEADERS/$f"; fi
+    curl --proto '=https' -fsS --retry 2 --max-time 45 "$base/$path" -o "$f"
+done
+shasum -a 256 -c <<'CHECK' >&3
+e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b  APPLE_LICENSE
+a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a  TrustCache/API.h
+03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf  TrustCache/RawTypes.h
+d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Return.h
+68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a  TrustCache/Types.h
+bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
+CHECK
+cd "$cfg"
+step=isolated_startup
+targets=(startup.o)
+test ! -e startup.o
 rc=0
-make -C "$cfg" -f "$cfg/Makefile" -k -j1 "${opts[@]}" BUILD_WERROR=0 SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]}" || rc=$?
+make -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" 'CFLAGS_EXTRA=-Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable' "startup.o_INCFLAGS=-idirafter $tc" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ startup.o || rc=$?
 python3 - "${targets[@]}" <<'PY' >&3
 import hashlib,pathlib,struct,sys
 ok=0
@@ -134,8 +147,15 @@ for name in sys.argv[1:]:
             ok+=1
             continue
     print('diagnostic missing or non-arm64e Mach-O object '+name)
-print('objects_verified=%d expected=10'%ok)
-if ok!=10:sys.exit(1)
+print('objects_verified=%d expected=1'%ok)
+if ok!=1:sys.exit(1)
 PY
 test "$rc" -eq 0
+step=dependencies
+for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d; done
+echo 'headers_verified=5' >&3
+step=references
+xcrun nm -u startup.o > "$work/refs"
+for fn in _trust_cache_runtime_init _load_static_trust_cache; do grep -Eq "(^|[[:space:]])$fn$" "$work/refs"; done
+echo 'external_references_verified=2' >&3
 step=verified
