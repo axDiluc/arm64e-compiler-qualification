@@ -1,5 +1,5 @@
 #!/bin/bash
-# One compile-only check of upstream XNU. No linking or target execution.
+# One compile-only check of XNU with three pinned UniXNU configuration patches. No linking or target execution.
 set -euo pipefail
 test "$(uname -m)" = x86_64
 export LC_ALL=C
@@ -59,6 +59,27 @@ fetch AvailabilityVersions "$av" 471876411d4a01b2f69236cb6d915fcd8d7cb1c1a6190ef
 S="$work/xnu-$pin"
 A="$work/AvailabilityVersions-$av"
 test -s "$S/APPLE_LICENSE"
+step=machine_config
+echo phase=machine_config >&3
+up=https://raw.githubusercontent.com/UniXNU/UniXNU/fed8ee0afac76b60b02ef549c244bc39ec4dc63c
+mkdir "$work/profile"
+cd "$work/profile"
+while read -r hash path; do
+    file=${path##*/}
+    curl --proto '=https' -fsS --retry 2 --max-time 45 "$up/$path" -o "$file"
+    printf '%s  %s\n' "$hash" "$file" | shasum -a 256 -c - >&3
+    if [ "$file" != LICENSE ]; then
+        git -C "$S" apply --check "$work/profile/$file"
+        git -C "$S" apply "$work/profile/$file"
+    fi
+done <<'INPUTS'
+5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b  LICENSE
+aee609b3a399a34aecd1fdff8a96622ab520b531bc981a9bd8e1f45c458e3adf  patches/xnu-12377/bcm2837-machine-config.patch
+3d1a22541d38519be6fac6e9ef5b795d35bcfba2cfb4181e0dce1d0fa3ec75df  patches/xnu-12377/no-apple-cpu-counters.patch
+742dcded530a5ea7fa73e74959b5d0e42186c94776312cec90872a334a7c7362  profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch
+INPUTS
+cd "$work"
+
 step=availability
 # Stage only Apple AvailabilityVersions outside the installed Xcode SDK.
 export AV_ROOT="$work/availability-root"
@@ -77,7 +98,7 @@ test "$#" -eq 2
 exec "$SRCROOT/bsd/sys/make_symbol_aliasing.sh" "$AV_ROOT" "$2"
 GENERATOR
 chmod 700 "$work/alias-generator"
-opts=(SDKROOT=macosx SDKVERSION="$sdkVersion" MAKE_SYMBOL_ALIASING="$work/alias-generator" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=T8101
+opts=(SDKROOT=macosx SDKVERSION="$sdkVersion" MAKE_SYMBOL_ALIASING="$work/alias-generator" HOST_SDKROOT=macosx ARCH_CONFIGS=ARM64 KERNEL_CONFIGS=DEVELOPMENT MACHINE_CONFIGS=BCM2837
  SRCROOT="$S" OBJROOT="$OBJROOT" SYMROOT="$SYMROOT" DSTROOT="$DSTROOT"
  RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 MAKEJOBS=-j2 VERBOSE=YES BUILD_LTO=0)
 echo phase=installhdrs >&3
@@ -85,15 +106,16 @@ step=installhdrs
 make -C "$S" -j2 "${opts[@]}" installhdrs
 test -x "$OBJROOT/SETUP/config/config"
 test -x "$OBJROOT/SETUP/replacecontents/replacecontents"
-export CURRENT_KERNEL_CONFIG=DEVELOPMENT CURRENT_ARCH_CONFIG=ARM64 CURRENT_MACHINE_CONFIG=T8101 CURRENT_BUILD_CONFIG='DEVELOPMENT^ARM64^T8101'
-export CURRENT_KERNEL_CONFIG_LC=development CURRENT_ARCH_CONFIG_LC=arm64 CURRENT_MACHINE_CONFIG_LC=t8101
-obj="$OBJROOT/DEVELOPMENT_ARM64_T8101"
+export CURRENT_KERNEL_CONFIG=DEVELOPMENT CURRENT_ARCH_CONFIG=ARM64 CURRENT_MACHINE_CONFIG=BCM2837 CURRENT_BUILD_CONFIG='DEVELOPMENT^ARM64^BCM2837'
+export CURRENT_KERNEL_CONFIG_LC=development CURRENT_ARCH_CONFIG_LC=arm64 CURRENT_MACHINE_CONFIG_LC=bcm2837
+obj="$OBJROOT/DEVELOPMENT_ARM64_BCM2837"
 dest="$obj/osfmk"
 cfg="$dest/DEVELOPMENT"
 mkdir -p "$cfg"
 step=configuration
 make -C "$dest" -f "$S/osfmk/conf/Makefile" "${opts[@]}" SOURCE="$S/osfmk/conf" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/conf/ "$cfg/Makefile"
 test -s "$cfg/Makefile"
+echo phase=genassym >&3
 step=genassym
 make -C "$cfg" -f "$cfg/Makefile" -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ assym.s
 step=validation
@@ -157,6 +179,8 @@ test "$rc" -eq 0
 step=dependencies
 for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d; done
 echo 'headers_verified=5' >&3
+grep -Fq "arm64/BCM2837.h" startup.d
+echo board_dependency_verified=1 >&3
 step=references
 xcrun nm -u startup.o > "$work/refs"
 for fn in _trust_cache_runtime_init _load_static_trust_cache; do grep -Eq "(^|[[:space:]])$fn$" "$work/refs"; done
