@@ -186,62 +186,28 @@ d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Ret
 bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
 CHECK
 cd "$cfg"
-step=selection
-python3 - "$cfg/Makefile" <<'PY' >&3
-import re,pathlib,sys,hashlib
-m=pathlib.Path(sys.argv[1]).read_text().replace('\\\n',' ')
-def get(k):
-    return re.search('^'+k+'=(.*)',m,re.M)[1].split()
-objs=get('OBJS')
-asm=get('SOBJS')
-assert len(set(objs))==len(objs) and all(re.fullmatch(r'[a-zA-Z0-9_]+\.o',o) for o in objs)
-assert set(get('COBJS')+asm)==set(objs)
-groups={}
-for o in objs:
-    path=re.search('^'+re.escape(o)+r':\s+(\S+)',m,re.M)[1]
-    if path.startswith('$(SOURCE_DIR)/'):continue
-    assert re.fullmatch(r'(mach|device|lockd|gssd|kextd)/\w+\.c',path),path
-    group,file=path.split('/')
-    groups.setdefault(group,[]).append(file)
-groups['mach']+=['host_notify_reply_user.c','vm_map_server.c','upl_server.c','vm_map_user.c','upl_user.c']
-groups['UserNotification']=['UNDRequest.c','UNDReplyServer.c']
-for group,files in groups.items():
-    pathlib.Path(group+'.inputs').write_text(' '.join(dict.fromkeys(files))+'\n')
-focus='ext_paniclog.o thread_call.o test_thread_call.o vm_compressor.o vm_compressor_backing_store.o vm_shared_region.o vm_shared_region_pager.o callstack.o pmap.o pmap_data.o amcc_rorgn_ppl.o amcc_rorgn_ppl_amcc.o amcc_rorgn_common.o amcc_rorgn_pv_ctrr.o caches.o sleh.o machine_routines_common.o model_dep.o pcb.o status.o startup.o kalloc.o start.o'.split()
-focus=[x for x in focus if x in objs]
-targets=list(dict.fromkeys(focus+asm+objs))
-assert set(targets)==set(objs)
-digest=hashlib.sha256(('\n'.join(sorted(objs))+'\n').encode()).hexdigest()
-pathlib.Path('targets.list').write_text(' '.join(targets)+'\n')
-pathlib.Path('assembly.list').write_text(' '.join(asm)+'\n')
-pathlib.Path('selection.sha256').write_text(digest+'\n')
-pathlib.Path('focus.count').write_text(str(len(focus))+'\n')
-print('selected=%d assembly=%d focus=%d'%(len(targets),len(asm),len(focus)))
-print('selection_sha256='+digest)
-assert digest=='c1f68ba303368c84021e603c9e8093cf03de4646c708aaed58d5d2e7f6bb484d'
-PY
-read -ra targets < targets.list
-step=mig
-line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
-flags="${line#export CONFIG_DEFINES = }"
-rc=0
-for g in mach UserNotification gssd kextd lockd device; do
-    if [ ! -s "$g.inputs" ]; then continue; fi
-    mkdir -p "$cfg/$g"
-    read -ra inputs < "$g.inputs"
-    make -k -C "$cfg/$g" -f "$S/osfmk/$g/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/$g/" RELATIVE_SOURCE_PATH="./osfmk/$g/" TARGET="$cfg/$g/" OBJPATH="$obj" "${inputs[@]}" || rc=1
-done
-for h in mach/host_notify_reply.h mach/vm_map_server.h mach/upl_server.h UserNotification/UNDRequest.h UserNotification/UNDReplyServer.h; do
-    if test -s "$h"; then shasum -a 256 "$h" >&3; else echo "diagnostic missing $h" >&3; rc=1; fi
-done
-step=batch
-for f in "${targets[@]}"; do test ! -e "$f"; done
-#!/bin/bash
-# Make one serial focus pass then process the remaining sources in batches.
-read -r focus < focus.count
-extra="-fno-caret-diagnostics -fdiagnostics-show-option -Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -Wno-error=pointer-to-int-cast -Wno-error=void-pointer-to-int-cast -Wno-error=void-pointer-to-enum-cast -Wno-error=missing-prototypes -idirafter $tc"
-common=(make -k -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=$extra" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/)
-cat > "$work/validate.py" <<'VALIDATOR'
+step=firehose
+echo phase=firehose >&3
+set -euo pipefail
+d=$(mktemp -d "$work/firehose.XXXXXX")
+cd "$d"
+source_url='https://raw.githubusercontent.com/apple-oss-distributions/libdispatch/701f4d1a24ae9c6863901bbbb22624b7d1b87321'
+while read -r sha path;do
+    file=${path##*/}
+    curl --proto '=https' -fsS --retry 2 --max-time 45 "$source_url/$path" -o "$file"
+    printf '%s  %s\n' "$sha" "$file" | shasum -a 256 -c - >&3
+done <<'FIREHOSE'
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  LICENSE
+b1da2269d930974d1fb122d90446534553829dc2a3b090b3d0ea0813fd95dd45  os/firehose_buffer_private.h
+562bf3910f7847a7d22ddc692e5a03bf982ccdbf67e4620e919f990eca7ce970  xcodeconfig/libfirehose_kernel.xcconfig
+FIREHOSE
+grep -Fq 'COPY_HEADERS_UNIFDEF_FLAGS = -DKERNEL=1 -DOS_FIREHOSE_SPI=1 -DOS_VOUCHER_ACTIVITY_SPI_TYPES=1 -UOS_VOUCHER_ACTIVITY_SPI' libfirehose_kernel.xcconfig
+mkdir -p "$tc/os"
+unifdef -DKERNEL=1 -DOS_FIREHOSE_SPI=1 -DOS_VOUCHER_ACTIVITY_SPI_TYPES=1 -UOS_VOUCHER_ACTIVITY_SPI firehose_buffer_private.h > "$tc/os/firehose_buffer_private.h" || test "$?" -eq 1
+test -s "$tc/os/firehose_buffer_private.h"
+(cd "$tc" && shasum -a 256 os/firehose_buffer_private.h >&3)
+cd "$work"
+cat > "$work/module-validate.py" <<'VALIDATOR'
 from pathlib import Path
 import hashlib,struct,sys
 names=Path('targets.list').read_text().split()
@@ -289,33 +255,84 @@ if __name__=='__main__':
     if partial:
         print('batch_verified=%d expected=%d'%(len(verified),len(todo)))
     else:
-        lines=Path('record.sha256').read_text().splitlines()
+        lines=Path('record.sha256').read_text().splitlines() if Path('record.sha256').exists() else []
         assert len(lines)==len(verified)
         assert set(lines)=={hashlib.sha256(Path(f).read_bytes()).hexdigest()+'  '+f for f in verified}
         print('assembly_verified=%d expected=%d'%(len(asm&verified),len(asm)))
         print('objects_verified=%d expected=%d'%(len(verified),len(names)))
         sys.exit(0 if len(verified)==len(names) else 1)
 VALIDATOR
-echo phase=focus >&3
-echo object_focus
-"${common[@]}" -j1 "${targets[@]:0:focus}" || rc=1
-python3 "$work/validate.py" batch "${targets[@]:0:focus}" >&3
-echo object_bulk
-for ((i=focus;i<${#targets[@]};i+=90)); do
-    echo "phase=batch_$i" >&3
-    "${common[@]}" -j3 "${targets[@]:i:90}" || rc=1
-    python3 "$work/validate.py" batch "${targets[@]:i:90}" >&3
-done
-step=verification
-for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d || rc=1; done
-grep -Fq "arm64/BCM2837.h" startup.d || rc=1
-if xcrun nm -u startup.o > "$work/refs"; then
-    for fn in _trust_cache_runtime_init _load_static_trust_cache; do
-        grep -Eq "(^|[[:space:]])$fn$" "$work/refs" || rc=1
+extra="-fno-caret-diagnostics -fdiagnostics-show-option -Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -Wno-error=pointer-to-int-cast -Wno-error=void-pointer-to-int-cast -Wno-error=void-pointer-to-enum-cast -Wno-error=missing-prototypes -idirafter $tc"
+overall=0
+for c in libsa san pexpert libkern security iokit;do
+    step=configure_$c
+    echo "module_begin $c" >&3
+    dest="$obj/$c"
+    cfg="$dest/DEVELOPMENT"
+    mkdir -p "$cfg"
+    make -C "$dest" -f "$S/$c/conf/Makefile" "${opts[@]}" SOURCE="$S/$c/conf/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH="$c/conf/" "$cfg/Makefile"
+    cd "$cfg"
+    python3 - "$c" <<'PY' >&3
+import re,sys,hashlib
+from pathlib import Path
+component=sys.argv[1]
+full_targets={'libsa': '4b2e1a0918d4faed593a351d7209415525e8c407e24f53473b0262835019587b', 'san': '8c7a25fe39889006cffa603adb06f8f6ea2e8d06e28d774330e679486d39ef16', 'pexpert': 'cfbfc2df6327020b12c993ba567b24edc212570635fe19b2c210563a32dc2a5c', 'libkern': '9ea4da9f16491c47e55c5e257201afa0bb06c0f754e84a67516fc0ab29c3fa47', 'security': 'a95014bd9555f49a3c5c9fdf2aeff2a6e8600dcb4e0f32859da2a52969471358', 'iokit': '4b18caa0e72c696ff005f3c6815570cd64fd0b0293a777f1928741131a8fdf72'}
+m=Path("Makefile").read_text().replace('\\\n',' ')
+def get(k):
+    return re.search('^'+k+'=(.*)',m,re.M)[1].split()
+names=get('OBJS')
+asm=get('SOBJS')
+assert len(names)==len(set(names)) and all(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+-]*\.(o|cpo)',n) for n in names)
+assert set(names)==set(get('COBJS')+get('CXXOBJS')+asm)
+digest=hashlib.sha256(('\n'.join(sorted(names))+'\n').encode()).hexdigest()
+print('module_selection',component,len(names),digest)
+assert digest==full_targets[component]
+Path('targets.list').write_text(' '.join(names)+'\n')
+Path('assembly.list').write_text(' '.join(asm)+'\n')
+generated=[]
+for name in names:
+    f=re.search(r'^'+re.escape(name)+r':\s+(\S+)',m,re.M)[1]
+    if not f.startswith('$(SOURCE_DIR)/'):generated.append(f)
+Path('generated.list').write_text('\n'.join(generated))
+PY
+    read -ra targets < targets.list
+    line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
+    flags="${line#export CONFIG_DEFINES = }"
+    common=(make -k -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=$extra" SOURCE="$S/$c/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH="$c/")
+    rc=0
+    step=generated_$c
+    if [ "$c" = iokit ]; then
+        for sub in DriverKit Tests/TestServices;do
+            mkdir -p "$cfg/$sub"
+            inputs=()
+            for file in "$S/$c/$sub/"*.iig;do
+                filename=${file##*/}
+                inputs+=("${filename%.iig}.h")
+            done
+            make -r -C "$cfg/$sub" -f "$S/$c/$sub/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/$c/$sub/" TARGET="$cfg/$sub/" OBJPATH="$obj" RELATIVE_SOURCE_PATH="$c/$sub/" "${inputs[@]}" || rc=1
+        done
+    elif [ "$c" = bsd ]; then
+        "${common[@]}" -j1 init_sysent.c syscalls.c audit_kevents.c systrace_args.c || rc=1
+    fi
+    python3 - "$c" <<'PY' >&3 || rc=1
+from pathlib import Path
+import sys
+names=Path("generated.list").read_text().splitlines()
+present=sum(Path(n).is_file() and Path(n).stat().st_size>0 for n in names)
+print('module_generated',sys.argv[1],present,len(names))
+if present!=len(names):sys.exit(1)
+PY
+    step=compile_$c
+    for f in "${targets[@]}"; do test ! -e "$f";done
+    for ((i=0;i<${#targets[@]};i+=96));do
+        echo "phase=${c}_$i" >&3
+        "${common[@]}" -j3 "${targets[@]:i:96}" || rc=1
+        python3 "$work/module-validate.py" batch "${targets[@]:i:96}" >&3
     done
-else
-    rc=1
-fi
-python3 "$work/validate.py" final >&3
-test "$rc" -eq 0
+    python3 "$work/module-validate.py" final >&3 || rc=1
+    echo "module_end $c $rc" >&3
+    if [ "$rc" -ne 0 ]; then overall=1;fi
+done
+step=modules_checked
+test "$overall" -eq 0
 step=verified
