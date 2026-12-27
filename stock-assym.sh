@@ -20,13 +20,17 @@ errors=collections.Counter()
 counts=collections.Counter()
 focus_warnings=collections.defaultdict(set)
 trace=None
+focus=False
 seen=set()
 first=0
 for line in open(sys.argv[1],errors='replace'):
-    if re.fullmatch(r'object_trace \w+\.o\n',line):
-        trace=line.split()[1]
+    if line.startswith('object_focus'):focus=True
     if line.startswith('object_bulk'):
         trace=None
+        focus=False
+    if focus:
+        obj=re.search(r'-MJ\s+(\w+\.o)\.json\b',line) or re.search(r"No rule to make target .+needed by [^\w]*(\w+\.o)",line)
+        if obj:trace=obj[1]
     if 'warning:' in line:
         flags=re.findall(r'\[(-W[a-zA-Z0-9_-]+)\]',line)
         counts.update(flags)
@@ -229,31 +233,12 @@ for h in mach/host_notify_reply.h mach/vm_map_server.h mach/upl_server.h UserNot
 done
 step=batch
 for f in "${targets[@]}"; do test ! -e "$f"; done
+#!/bin/bash
+# Make one serial focus pass then process the remaining sources in batches.
 read -r focus < focus.count
-# Keep warning diagnostics visible. Do not relax unknown interfaces or errors.
-extra="-Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -Wno-error=pointer-to-int-cast -Wno-error=void-pointer-to-int-cast -Wno-error=void-pointer-to-enum-cast -Wno-error=missing-prototypes -idirafter $tc"
+extra="-fno-caret-diagnostics -fdiagnostics-show-option -Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -Wno-error=pointer-to-int-cast -Wno-error=void-pointer-to-int-cast -Wno-error=void-pointer-to-enum-cast -Wno-error=missing-prototypes -idirafter $tc"
 common=(make -k -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=$extra" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/)
-echo phase=focus >&3
-for ((i=0;i<focus;i++)); do
-    echo "object_trace ${targets[$i]}"
-    "${common[@]}" -j1 "${targets[$i]}" || rc=1
-done
-echo object_bulk
-for ((i=focus;i<${#targets[@]};i+=48)); do
-    echo "phase=batch_$i" >&3
-    "${common[@]}" -j3 "${targets[@]:i:48}" || rc=1
-done
-step=verification
-for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d || rc=1; done
-grep -Fq "arm64/BCM2837.h" startup.d || rc=1
-if xcrun nm -u startup.o > "$work/refs"; then
-    for fn in _trust_cache_runtime_init _load_static_trust_cache; do
-        grep -Eq "(^|[[:space:]])$fn$" "$work/refs" || rc=1
-    done
-else
-    rc=1
-fi
-python3 - <<'PY' >&3
+cat > "$work/validate.py" <<'VALIDATOR'
 from pathlib import Path
 import hashlib,struct,sys
 names=Path('targets.list').read_text().split()
@@ -283,18 +268,51 @@ def inspect(b):
         offset+=sz
     return offset==end and segments>0
 if __name__=='__main__':
+    partial=sys.argv[1]=='batch'
+    todo=sys.argv[2:] if partial else names
+    assert set(todo)<=set(names) and len(todo)==len(set(todo))
     verified=set()
-    for name in names:
+    for name in todo:
         f=Path(name)
         b=f.read_bytes() if f.is_file() else b''
         if inspect(b):
-            print(hashlib.sha256(b).hexdigest(),name,sep='  ')
+            digest=hashlib.sha256(b).hexdigest()
+            if partial:
+                print(digest,name,sep='  ')
+                with open('record.sha256','a') as log:print(digest,name,sep='  ',file=log)
             verified.add(name)
-        else:
+        elif partial:
             print('diagnostic unverified '+name)
-    print('assembly_verified=%d expected=%d'%(len(asm&verified),len(asm)))
-    print('objects_verified=%d expected=%d'%(len(verified),len(names)))
-    sys.exit(0 if len(verified)==len(names) else 1)
-PY
+    if partial:
+        print('batch_verified=%d expected=%d'%(len(verified),len(todo)))
+    else:
+        lines=Path('record.sha256').read_text().splitlines()
+        assert len(lines)==len(verified)
+        assert set(lines)=={hashlib.sha256(Path(f).read_bytes()).hexdigest()+'  '+f for f in verified}
+        print('assembly_verified=%d expected=%d'%(len(asm&verified),len(asm)))
+        print('objects_verified=%d expected=%d'%(len(verified),len(names)))
+        sys.exit(0 if len(verified)==len(names) else 1)
+VALIDATOR
+echo phase=focus >&3
+echo object_focus
+"${common[@]}" -j1 "${targets[@]:0:focus}" || rc=1
+python3 "$work/validate.py" batch "${targets[@]:0:focus}" >&3
+echo object_bulk
+for ((i=focus;i<${#targets[@]};i+=90)); do
+    echo "phase=batch_$i" >&3
+    "${common[@]}" -j3 "${targets[@]:i:90}" || rc=1
+    python3 "$work/validate.py" batch "${targets[@]:i:90}" >&3
+done
+step=verification
+for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d || rc=1; done
+grep -Fq "arm64/BCM2837.h" startup.d || rc=1
+if xcrun nm -u startup.o > "$work/refs"; then
+    for fn in _trust_cache_runtime_init _load_static_trust_cache; do
+        grep -Eq "(^|[[:space:]])$fn$" "$work/refs" || rc=1
+    done
+else
+    rc=1
+fi
+python3 "$work/validate.py" final >&3
 test "$rc" -eq 0
 step=verified
