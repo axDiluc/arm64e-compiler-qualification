@@ -1,7 +1,7 @@
 name: Stock XNU arm64e cross-compile on Intel
 on:
   push:
-    branches: [stock-asm17-intel-12377-a]
+    branches: [stock-osfmk10-intel-12377-a]
 permissions:
   contents: read
 jobs:
@@ -13,6 +13,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compile stock genassym and verify 17 arm64e objects
+      - name: Compile stock genassym and verify 10 OSFMK objects
         shell: bash
         run: bash stock-assym.sh

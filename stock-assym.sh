@@ -105,9 +105,15 @@ print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
 if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
 PY
 shasum -a 256 genassym.o assym.s >&3
-step=assembly
-targets=(WKdmDecompress_16k.o WKdmCompress_16k.o WKdmDecompress_4k.o WKdmCompress_4k.o WKdmData.o lz4_decode_arm64.o lz4_encode_arm64.o bcopy.o bzero.o data.o memcmp_zero.o strnlen.o strncmp.o commpage_asm.o platform_tests_asm.o alternate_debugger_asm.o sha256_compress_arm64.o)
-test "${#targets[@]}" -eq 17
+step=mig
+mach="$cfg/mach"
+mkdir -p "$mach"
+line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
+flags="${line#export CONFIG_DEFINES = }"
+make -C "$mach" -f "$S/osfmk/mach/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/mach/" RELATIVE_SOURCE_PATH=./osfmk/mach/ TARGET="$mach/" OBJPATH="$obj" host_priv_server.c mach_host_server.c
+step=objects
+targets=(arm_init.o arm_vm_init.o dbgwrap.o host_priv_server.o io_map.o lowmem_vectors.o mach_host_server.o machine_routines.o startup.o vm_mte_compress.o)
+test "${#targets[@]}" -eq 10
 for f in "${targets[@]}"; do test ! -e "$f"; done
 rc=0
 make -C "$cfg" -f "$cfg/Makefile" -k -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ "${targets[@]}" || rc=$?
@@ -124,8 +130,8 @@ for name in sys.argv[1:]:
             ok+=1
             continue
     print('diagnostic missing or non-arm64e Mach-O object '+name)
-print('objects_verified=%d expected=17'%ok)
-if ok!=17:sys.exit(1)
+print('objects_verified=%d expected=10'%ok)
+if ok!=10:sys.exit(1)
 PY
 test "$rc" -eq 0
 step=verified
