@@ -1,0 +1,67 @@
+name: Qualify iPhoneOS 27.3 SDK (compile-only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sdk-qualification:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - name: Verify genuine SDK and C/C++ target semantics
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=/Applications/Xcode_27.3_Release_Candidate.app
+          if [[ ! -d "$app" ]]; then
+            app=/Applications/Xcode_27.3.app
+          fi
+          test -d "$app/Contents/Developer"
+          export DEVELOPER_DIR="$(cd "$app/Contents/Developer" && pwd -P)"
+          uname -m
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          test "$(xcodebuild -version | head -n1)" = "Xcode 27.3"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          sdk="$(cd "$sdk" && pwd -P)"
+          clang="$(xcrun --sdk iphoneos --find clang)"
+          clang="$(cd "$(dirname "$clang")" && pwd -P)/$(basename "$clang")"
+          case "$sdk/" in "$DEVELOPER_DIR/"*) ;; *) echo "SDK path mismatch"; exit 1;; esac
+          case "$clang" in "$DEVELOPER_DIR/"*) ;; *) echo "Compiler path mismatch"; exit 1;; esac
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
+          xcrun --sdk iphoneos --show-sdk-build-version
+          "$clang" --version
+          header="$sdk/usr/include/TargetConditionals.h"
+          test -f "$header"
+          python3 - "$sdk" "$header" <<'PY'
+          import pathlib, sys
+          sdk, header = map(pathlib.Path, sys.argv[1:])
+          assert header.resolve().is_relative_to(sdk.resolve()), "header outside genuine SDK"
+          print("SDK header:", header.resolve().relative_to(sdk))
+          PY
+          shasum -a 256 "$header"
+          probe="$(mktemp -d)"
+          cat > "$probe/target.c" <<'SRC'
+          #include <TargetConditionals.h>
+          #if !defined(TARGET_CPU_ARM64) || TARGET_CPU_ARM64 != 1
+          #error expected ARM64
+          #endif
+          #if !defined(TARGET_OS_IOS) || TARGET_OS_IOS != 1
+          #error expected iOS
+          #endif
+          #if !defined(TARGET_OS_OSX) || TARGET_OS_OSX != 0
+          #error expected non-macOS
+          #endif
+          #if !defined(TARGET_OS_SIMULATOR) || TARGET_OS_SIMULATOR != 0
+          #error expected device target
+          #endif
+          #ifndef __arm64e__
+          #error expected arm64e
+          #endif
+          int sdk_semantic_probe(void) { return 0; }
+          SRC
+          "$clang" -target arm64e-apple-ios27.3 -isysroot "$sdk" -std=c11 -Werror -fsyntax-only "$probe/target.c"
+          echo "C11: PASS"
+          "$clang" -target arm64e-apple-ios27.3 -isysroot "$sdk" -x c++ -std=c++17 -Werror -fsyntax-only "$probe/target.c"
+          echo "C++17: PASS"
+          echo "SDK semantic qualification: PASS (not device boot evidence)"
