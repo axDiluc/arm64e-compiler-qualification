@@ -1,0 +1,123 @@
+name: Qualify pinned public ArmCpu and ArmDTPlatform (object-only)
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  driver-qualification:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - name: Verify installed Apple compiler and genuine SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=/Applications/Xcode_27.3_Release_Candidate.app
+          if [[ ! -d "$app" ]]; then
+            app=/Applications/Xcode_27.3.app
+          fi
+          test -d "$app/Contents/Developer"
+          export DEVELOPER_DIR="$(cd "$app/Contents/Developer" && pwd -P)"
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          test "$(xcodebuild -version | head -n1)" = "Xcode 27.3"
+          test "$(xcodebuild -version | tail -n1)" = "Build version 27C47"
+          sdk="$(cd "$(xcrun --sdk iphoneos --show-sdk-path)" && pwd -P)"
+          clang="$(xcrun --sdk iphoneos --find clang++)"
+          clang="$(cd "$(dirname "$clang")" && pwd -P)/$(basename "$clang")"
+          case "$sdk/" in "$DEVELOPER_DIR/"*) ;; *) echo "SDK path mismatch"; exit 1;; esac
+          case "$clang" in "$DEVELOPER_DIR/"*) ;; *) echo "Compiler path mismatch"; exit 1;; esac
+          "$clang" --version
+          "$clang" --version | grep -Fq clang-2100.5.3.3
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
+          test "$(xcrun --sdk iphoneos --show-sdk-build-version)" = 24C60
+          header="$sdk/usr/include/TargetConditionals.h"
+          test -f "$header"
+          digest="$(shasum -a 256 "$header" | cut -d ' ' -f1)"
+          test "$digest" = edb4fa7407ca49cb6470098606cc6fc58aa3751f12d46af198792a5f8774c7f5
+          printf 'SDK 27.3, build 24C60, TargetConditionals SHA256 %s\n' "$digest"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "PROBE_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "PROBE_CLANG=$clang" >> "$GITHUB_ENV"
+      - name: Obtain only immutable public source snapshots and check hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          echo "PROBE_ROOT=$root" >> "$GITHUB_ENV"
+          # No submodule initialization, no code from a checkout is executed.
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_GLOBAL=/dev/null
+          export GIT_CONFIG_SYSTEM=/dev/null
+          fetch_pin() {
+            local name="$1" url="$2" rev="$3"
+            git init -q "$root/$name"
+            git -C "$root/$name" fetch --no-tags --depth=1 "$url" "$rev"
+            git -C "$root/$name" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$root/$name" rev-parse HEAD)" = "$rev"
+            printf 'public %s %s PASS\n' "$url" "$rev"
+          }
+          fetch_pin ArmCpu https://github.com/UniXNU/ArmCpu.git 7620b6517dd101e13467d1bf7eb27602ea6b2d2a
+          fetch_pin ArmDTPlatform https://github.com/UniXNU/ArmDTPlatform.git e8bd8d5de395c6cbc00d762c1bef57dbd15a448d
+          fetch_pin XNU https://github.com/apple-oss-distributions/xnu.git ac9718fb1af618d5ce8678d0dc6e8a58f252216f
+          cd "$root"
+          shasum -a 256 -c <<'HASHES'
+          8cc7acb1cbdc20017647cd62c265d209cc0dfa1793c0b1c060fbd1acd6d12030  ArmCpu/ArmCpu.cpp
+          b5194745e8414caccfc801e5e925f52fca4c712872696eeaecb49374139e3830  ArmCpu/ArmCpuSleep.h
+          5f3d2c5356e4e25865c987ae61a093bd6342bf7f45bfe096ab24e7f2b134ea5a  ArmDTPlatform/ArmDTPlatform.cpp
+          8292b37feace49994f844eec9b9e3f46c7703391084f8430afa3a15f5bffc131  XNU/iokit/IOKit/IOCPU.h
+          786664e851544fb02ae3f6ad1111e4d2293a8008f81db87138dcc823a181cb86  XNU/iokit/IOKit/IOPlatformExpert.h
+          f000deaef2758c3a884fd7c2b3b3ca60056ea969338cab02709ccd8dec14d83c  XNU/osfmk/kern/debug.h
+          HASHES
+      - name: Attempt object compile of both public drivers with actual Apple SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import hashlib, json, os, pathlib, re, struct, subprocess, sys
+          root=pathlib.Path(os.environ["PROBE_ROOT"])
+          sdk=pathlib.Path(os.environ["PROBE_SDK"])
+          cc=os.environ["PROBE_CLANG"]
+          res=pathlib.Path(subprocess.check_output([cc,"-print-resource-dir"],text=True).strip())/"include"
+          xnu=root/"XNU"
+          roots=[xnu/v for v in ("iokit","libkern","osfmk","pexpert","bsd","libsa","EXTERNAL_HEADERS","osfmk/libsa")]
+          base=["-x","c++","-target","arm64e-apple-ios27.0","-isysroot",str(sdk),
+              "-nostdinc","-isystem",str(res),"-DKERNEL","-ffreestanding","-std=gnu++17",
+              "-fapple-kext","-fno-exceptions","-fno-rtti","-ferror-limit=1",
+              "-fno-caret-diagnostics","-fno-diagnostics-show-option","-fdiagnostics-absolute-paths",
+              *[v for p in roots for v in ("-I",str(p))],"-idirafter",str(sdk/"usr/include"),
+              "-c"]
+          print("Scope: raw public source translation units; no generated kernel configuration, board recipe, linker, packaging or device actions.")
+          print("Deployment: arm64e-apple-ios27.0; SDK: iPhoneOS 27.3")
+          results=[]
+          for name in ("ArmCpu","ArmDTPlatform"):
+              src=root/name/(name+".cpp")
+              obj=root/(name+".o")
+              p=subprocess.run([cc,*base,str(src),"-o",str(obj)],capture_output=True,text=True,timeout=75)
+              record=dict(name=name,compiler_rc=p.returncode,object_present=obj.exists(),bytes=0,arm64e_macho_object=False)
+              if obj.exists():
+                  data=obj.read_bytes()
+                  record["bytes"]=len(data)
+                  if len(data)>=32:
+                      magic,cpu,sub,kind=struct.unpack_from("<IIII",data)
+                      record["arm64e_macho_object"]=(magic==0xfeedfacf and cpu==0x0100000c and sub&0xffffff==2 and kind==1)
+                  record["object_sha256"]=hashlib.sha256(data).hexdigest()
+              # Never expose raw SDK diagnostics, source excerpts, or the SDK.
+              # Source location and missing include name suffice for dependency diagnosis.
+              match=re.search(r"^(.+?):(\d+):(\d+): (?:fatal error|error): (.+)$",p.stderr,re.M)
+              if match:
+                  file,line,col,description=match.groups()
+                  f=pathlib.Path(file)
+                  if f.is_relative_to(root):
+                      record["first_public_error_location"]=str(f.relative_to(root))+":"+line+":"+col
+                      missing=re.fullmatch(r"'([A-Za-z0-9_./+\-]+)' file not found",description)
+                      record["first_error"]=("missing include "+missing[1]) if missing else "source diagnostic (no source excerpt printed)"
+                  else:
+                      record["first_error"]="non-public SDK/compiler diagnostic (details withheld)"
+              elif p.returncode:
+                  record["first_error"]="compiler returned failure without a source-location diagnostic"
+              record["pass"]=p.returncode==0 and record["arm64e_macho_object"]
+              results.append(record)
+              print(json.dumps(record,sort_keys=True))
+          print("Object-only qualification:",sum(r["pass"] for r in results),"/",len(results))
+          sys.exit(not all(r["pass"] for r in results))
+          PY
