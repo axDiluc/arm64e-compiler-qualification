@@ -1,5 +1,5 @@
 #!/bin/bash
-# One compile-only check of XNU with pinned UniXNU configuration patches. No linking or target execution.
+# One kernel build check of XNU with pinned UniXNU configuration patches. No target execution or binary export.
 set -euo pipefail
 test "$(uname -m)" = x86_64
 export LC_ALL=C
@@ -145,70 +145,132 @@ step=installhdrs
 make -C "$S" -j2 "${opts[@]}" installhdrs
 test -x "$OBJROOT/SETUP/config/config"
 test -x "$OBJROOT/SETUP/replacecontents/replacecontents"
-export CURRENT_KERNEL_CONFIG=DEVELOPMENT CURRENT_ARCH_CONFIG=ARM64 CURRENT_MACHINE_CONFIG=BCM2837 CURRENT_BUILD_CONFIG='DEVELOPMENT^ARM64^BCM2837'
-export CURRENT_KERNEL_CONFIG_LC=development CURRENT_ARCH_CONFIG_LC=arm64 CURRENT_MACHINE_CONFIG_LC=bcm2837
-obj="$OBJROOT/DEVELOPMENT_ARM64_BCM2837"
-dest="$obj/osfmk"
-cfg="$dest/DEVELOPMENT"
-mkdir -p "$cfg"
-step=configuration
-make -C "$dest" -f "$S/osfmk/conf/Makefile" "${opts[@]}" SOURCE="$S/osfmk/conf" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/conf/ "$cfg/Makefile"
-test -s "$cfg/Makefile"
-echo phase=genassym >&3
-step=genassym
-make -C "$cfg" -f "$cfg/Makefile" -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ assym.s
-step=layout
-python3 - "$log" <<'PY' >&3
-import sys
-lines=[x for x in open(sys.argv[1],errors='replace') if 'genassym.c' in x and '-S ' in x]
-assert any('-UARM_LARGE_MEMORY ' in x and '-DVM_KERNEL_LINK_ADDRESS=0xfffffff007004000' in x and '-DARM_LARGE_MEMORY=1' not in x for x in lines)
-print('layout_verified=1')
-PY
-step=validation
-cd "$cfg"
-test -s genassym.o && test -s assym.s
-grep 'genassym.c' "$log" | grep -E -- '-arch arm64e|-target arm64e' | grep -- '-S ' >/dev/null
-python3 - <<'PY' >&3
-import re
-a=open('genassym.o').read()
-s=open('assym.s').read()
-markers=set(re.findall(r'(?m)^\s*DEFINITION__define__(\w+):',a))
-pairs=dict(re.findall(r'(?m)^#define\s+(\w+)_NUM\s+(-?\d+)\s*$',s))
-print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
-if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
-PY
-shasum -a 256 genassym.o assym.s >&3
-step=start_object
-test ! -e start.o
-make -C "$cfg" -f "$cfg/Makefile" -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ start.o
-test -s start.o
-shasum -a 256 start.o >&3
-step=reset_verify
-python3 - <<'CHECK' >&3
-import struct,re,hashlib
-from pathlib import Path
-b=Path('start.o').read_bytes()
-magic,cpu,sub,kind=struct.unpack_from('<4I',b)
-assert (magic,cpu,sub&255,kind)==(0xfeedfacf,0x100000c,2,1)
-print('arm64e_object=1 bytes=%d'%len(b))
-a=Path('assym.s').read_text()
-v={k:int(i) for k,i in re.findall(r'(?m)^#define\s+(\w+)_NUM\s+(-?\d+)\s*$',a)}
-names=['CPU_DATA_ENTRIES','CPU_DATA_PADDR','CPU_PHYS_ID','CPU_RESET_HANDLER','BOOTSTRAP_TABLE_BYTES']
-assert all(k in v for k in names)
-print('required_definitions=5 bootstrap_34x4k=%d'%(v[names[-1]]==34*4096))
-needle=struct.pack('<II',0xd53800af,0x92403de0)
-pos=b.find(needle)
-assert pos>=0 and pos%4==0
-words=struct.unpack_from('<32I',b,pos)
-assert words[3]==0x92405de0 and words[8]==0xeb02001f
-print('reset_masks_16_then_24=1 compare=1')
-def load(i,op,n,scale):
-    return words[i]&0xffc003ff==op and ((words[i]>>10)&4095)*scale==v[n]
-checks=[load(2,0xf9400261,names[0],8),load(5,0xf9400035,names[1],8),load(7,0xb94002a2,names[2],4)]
-checks.append(any(load(i,0xf94002a0,names[3],8) for i in range(9,32)))
-print('matched_load_offsets=%d/4'%sum(checks))
-assert all(checks)
-assert v[names[-1]]==34*4096
-print('reset_validation=PASS')
+echo phase=public_headers >&3
+step=public_headers
+pin_old=aca3beaa3dfbd42498b42c5e5ce20a938e6554e5
+base=https://raw.githubusercontent.com/apple-oss-distributions/xnu/$pin_old
+tc="$work/older"
+mkdir -p "$tc/TrustCache"
+cd "$tc"
+for f in APPLE_LICENSE TrustCache/{API,RawTypes,Return,Types,TypesConfig}.h; do
+    path="$f"
+    if [ "$f" != APPLE_LICENSE ]; then path="EXTERNAL_HEADERS/$f"; fi
+    curl --proto '=https' -fsS --retry 2 --max-time 45 "$base/$path" -o "$f"
+done
+shasum -a 256 -c <<'CHECK' >&3
+e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b  APPLE_LICENSE
+a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a  TrustCache/API.h
+03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf  TrustCache/RawTypes.h
+d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Return.h
+68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a  TrustCache/Types.h
+bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
 CHECK
-step=done
+cd "$work"
+step=firehose
+echo phase=firehose >&3
+set -euo pipefail
+d=$(mktemp -d "$work/firehose.XXXXXX")
+cd "$d"
+source_url='https://raw.githubusercontent.com/apple-oss-distributions/libdispatch/701f4d1a24ae9c6863901bbbb22624b7d1b87321'
+while read -r sha path;do
+    file=${path##*/}
+    curl --proto '=https' -fsS --retry 2 --max-time 45 "$source_url/$path" -o "$file"
+    printf '%s  %s\n' "$sha" "$file" | shasum -a 256 -c - >&3
+done <<'FIREHOSE'
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  LICENSE
+b1da2269d930974d1fb122d90446534553829dc2a3b090b3d0ea0813fd95dd45  os/firehose_buffer_private.h
+562bf3910f7847a7d22ddc692e5a03bf982ccdbf67e4620e919f990eca7ce970  xcodeconfig/libfirehose_kernel.xcconfig
+FIREHOSE
+grep -Fq 'COPY_HEADERS_UNIFDEF_FLAGS = -DKERNEL=1 -DOS_FIREHOSE_SPI=1 -DOS_VOUCHER_ACTIVITY_SPI_TYPES=1 -UOS_VOUCHER_ACTIVITY_SPI' libfirehose_kernel.xcconfig
+mkdir -p "$tc/os"
+unifdef -DKERNEL=1 -DOS_FIREHOSE_SPI=1 -DOS_VOUCHER_ACTIVITY_SPI_TYPES=1 -UOS_VOUCHER_ACTIVITY_SPI firehose_buffer_private.h > "$tc/os/firehose_buffer_private.h" || test "$?" -eq 1
+test -s "$tc/os/firehose_buffer_private.h"
+(cd "$tc" && shasum -a 256 os/firehose_buffer_private.h >&3)
+cd "$work"
+
+step=platform_headers
+echo phase=platform_headers >&3
+lp=b7ed7cf5cf7dd12b98672435db2225a860f199d8
+curl -fsSL --retry 2 --max-time 75 --proto '=https' --proto-redir '=https' "https://codeload.github.com/apple-oss-distributions/libplatform/tar.gz/$lp" -o lp.tar.gz
+shasum -a 256 lp.tar.gz >&3
+tar -xzf lp.tar.gz
+plat="$work/libplatform-$lp"
+test -d "$plat/include" && test -d "$plat/private"
+unset PLATFORM PLATFORM_FOR_CONFIG
+export KERNEL_SDKROOT="$DSTROOT"
+export OBJROOT="$work/ios-obj" SYMROOT="$work/ios-sym" DSTROOT="$work/ios-dst"
+mkdir -p "$OBJROOT" "$SYMROOT" "$DSTROOT"
+sdkVersion=$(xcrun --sdk iphoneos --show-sdk-version)
+echo "iphoneos-sdk=$sdkVersion" >&3
+obj="$OBJROOT/DEVELOPMENT_ARM64_BCM2837"
+step=kernel
+echo phase=kernel >&3
+opts=(SDKROOT=iphoneos SDKVERSION="$sdkVersion" ARCH_CONFIGS=ARM64 MACHINE_CONFIGS=BCM2837 KERNEL_CONFIGS=DEVELOPMENT
+ ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e ARM64_LARGE_MEMORY=0 LARGE_MEMORY_DEFINE=-UARM_LARGE_MEMORY
+ ARM64_LINK_ADDR=0xfffffff007004000 ARM64_PLKSEG_ADDR=0xfffffff004004000
+ 'DEPLOYMENT_TARGET_FLAGS=-miphoneos-version-min=27.0 -DXNU_TARGET_OS_OSX'
+ 'DEPLOYMENT_LINKER_FLAGS=-Wl,-ios_version_min,27.0'
+ MAKE_SYMBOL_ALIASING="$work/alias-generator" HOST_SDKROOT=macosx
+ RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 MAKEJOBS=-j4 VERBOSE=YES BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR=0
+ "CFLAGS_EXTRA=-fno-caret-diagnostics -fdiagnostics-show-option -idirafter $tc -idirafter $plat/include -idirafter $plat/private -idirafter $KERNEL_SDKROOT/usr/local/include"
+ SRCROOT="$S" OBJROOT="$OBJROOT" SYMROOT="$SYMROOT" DSTROOT="$DSTROOT")
+rc=0
+python3 - "$S" "${opts[@]}" <<'LIMIT' || rc=$?
+import subprocess,sys,signal,os
+proc=subprocess.Popen(['make','-k','-j4','-C',sys.argv[1],'build',*sys.argv[2:]],start_new_session=True)
+try: sys.exit(proc.wait(timeout=585))
+except subprocess.TimeoutExpired:
+    os.killpg(proc.pid,signal.SIGTERM)
+    try: proc.wait(timeout=6)
+    except subprocess.TimeoutExpired: os.killpg(proc.pid,signal.SIGKILL)
+    sys.exit(124)
+LIMIT
+echo "kernel_make_exit=$rc" >&3
+# When top-level prerequisites stop the build, collect a bounded IOKit diagnostic in the same tree.
+if [ "$rc" != 0 ] && [ "$rc" != 124 ] && [ ! -s "$obj/iokit/DEVELOPMENT/IOPlatformExpert.cpo" ] && [ -s "$obj/iokit/DEVELOPMENT/Makefile" ]; then
+  step=iokit_diagnostic
+  echo phase=iokit_diagnostic >&3
+  (
+    export CURRENT_KERNEL_CONFIG=DEVELOPMENT CURRENT_ARCH_CONFIG=ARM64 CURRENT_MACHINE_CONFIG=BCM2837 CURRENT_BUILD_CONFIG='DEVELOPMENT^ARM64^BCM2837'
+    export CURRENT_KERNEL_CONFIG_LC=development CURRENT_ARCH_CONFIG_LC=arm64 CURRENT_MACHINE_CONFIG_LC=bcm2837
+    export PLATFORM=iPhoneOS PLATFORM_FOR_CONFIG=iPhoneOS
+    make -k -j3 -C "$obj/iokit/DEVELOPMENT" -f "$obj/iokit/DEVELOPMENT/Makefile" "${opts[@]}" SOURCE="$S/iokit/" TARGET="$obj/iokit/" OBJPATH="$obj" RELATIVE_SOURCE_PATH=iokit/ IOPlatformExpert.cpo IOService.cpo IOCPU.cpo
+  ) || echo iokit_diagnostic_incomplete=1 >&3
+fi
+step=inventory
+python3 - "$obj" "$log" "$rc" <<'CHECK' >&3
+from pathlib import Path
+import sys,re,hashlib,struct,collections
+root,log=map(Path,sys.argv[1:3])
+def digest(data):return hashlib.sha256(data).hexdigest()
+good=[]; bad=0
+for comp in 'osfmk bsd iokit libkern libsa pexpert san security'.split():
+    folder=root/comp/'DEVELOPMENT'
+    records=0; valid=0; hashes=[]
+    for path in sorted(folder.glob('*')):
+        if path.name.endswith(('.o.json','.cpo.json')):records+=1
+        if path.suffix not in ('.o','.cpo') or path.name=='genassym.o':continue
+        data=path.read_bytes()
+        if len(data)<32:bad+=1;continue
+        magic,cpu,sub,kind,n,s=struct.unpack_from('<6I',data)
+        if (magic,cpu,sub&255,kind)!=(0xfeedfacf,0x100000c,2,1) or s+32>len(data) or not n:bad+=1;continue
+        hashes.append(digest(data))
+        good.append(path.name)
+        valid+=1
+        if path.name in ('IOPlatformExpert.cpo','IOCPU.cpo','IORegistryEntry.cpo','IOService.cpo','IODeviceTreeSupport.cpo','start.o','startup.o','pmap.o','status.o','vm_shared_region.o','vm_shared_region_pager.o'):
+            print('object',path.name,digest(data),'record='+str(int(Path(str(path)+'.json').is_file())))
+    print('component',comp,'arm64e_objects='+str(valid),'records='+str(records),'hash='+digest(''.join(hashes).encode()))
+print('total_objects=%d rejected=%d'%(len(good),bad))
+for path in [root/'osfmk/DEVELOPMENT/assym.s',root/'link.filelist',root/'mach.development.bcm2837.unstripped',root/'mach.development.bcm2837']:
+    if path.is_file():print('output',path.name,path.stat().st_size,digest(path.read_bytes()))
+seen=set()
+for line in log.open(errors='replace'):
+    if not re.search(r'No rule to make|fatal error:| error:|undefined symbols|^ld:|^make.*\*\*\*|command not found',line,re.I):continue
+    msg=re.sub(r'(?:/[^/ \t:]+)+/([^/ \t:]+)',r'\1',line.strip())
+    msg=re.sub('[^a-zA-Z0-9_.,() <>:=/+-]','?',msg[:160])
+    if msg not in seen and len(seen)<26:print('build_diagnostic',msg)
+    seen.add(msg)
+print('unique_diagnostics=%d'%len(seen))
+CHECK
+step=kernel_result
+exit "$rc"

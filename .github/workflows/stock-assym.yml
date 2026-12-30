@@ -1,7 +1,7 @@
-name: ARM64 reset vector compile only
+name: ARM64 XNU kernel build check
 on:
   push:
-    branches: [arm64e-reset-vector-12377-once]
+    branches: [arm64e-kernel-build-12377-once]
 permissions:
   contents: read
 jobs:
@@ -13,6 +13,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Generate assym and verify the arm64e reset vector
+      - name: Build XNU and inspect component objects
         shell: bash
         run: python3 -c 'import subprocess; subprocess.run(["bash","stock-assym.sh"], timeout=1080, check=True)'
