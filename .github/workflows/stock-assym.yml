@@ -1,7 +1,7 @@
-name: BCM2837 XNU arm64e cross-compile on Intel
+name: ARM64 reset vector compile only
 on:
   push:
-    branches: [bcm-unified-12377-c]
+    branches: [arm64e-reset-vector-12377-once]
 permissions:
   contents: read
 jobs:
@@ -13,6 +13,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compile the generated OSFMK object list and verify Mach-O structures
+      - name: Generate assym and verify the arm64e reset vector
         shell: bash
         run: python3 -c 'import subprocess; subprocess.run(["bash","stock-assym.sh"], timeout=1080, check=True)'

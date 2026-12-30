@@ -106,6 +106,19 @@ f182317b88d22160938c605582655a4b396a29064cb8e0eebf806c94881c0f64  profiles/os/ma
 INPUTS
 cd "$work"
 
+step=reset_profile
+while read -r hash repo path; do
+    file="$work/profile/$(basename "$path")"
+    curl --proto '=https' -fsS --retry 2 --max-time 45 "https://raw.githubusercontent.com/UniXNU/$repo/$path" -o "$file"
+    printf '%s  %s\n' "$hash" "$file" | shasum -a 256 -c -
+    git -C "$S" apply --check "$file"
+    git -C "$S" apply "$file"
+    echo "checked-patch=$hash" >&3
+done <<'RESET'
+692541bcd418b454aa0d6af9605610a22601a55d47efb6420e2f89d85390ff75 UniXNU/45d3308c932cc32ee3b604900ed4e347a4ba59d1 patches/xnu-12377/native-4k-bootstrap-capacity.patch
+a00e40485950ec6a802fe13c00794ec030230fbb2a0090c7a589d0c9b53fc01d UniXNU/45d3308c932cc32ee3b604900ed4e347a4ba59d1 patches/xnu-12377/arm64-aff2-mpidr-and-16cpus.patch
+8b190e11b30dfdf40cc89482903f68029d985f961af6a2c571da75888a83f83a UniXNU-sm8550-common/e595ea04228e89752c1081a75bdcdbc513c473d9 patches/xnu-12377/native-smp-secondary.patch
+RESET
 step=availability
 # Stage only Apple AvailabilityVersions outside the installed Xcode SDK.
 export AV_ROOT="$work/availability-root"
@@ -165,157 +178,37 @@ print('markers=%d numeric_definitions=%d'%(len(markers),len(pairs)))
 if len(markers)<50 or markers-set(pairs) or 'AST_URGENT' not in pairs:raise SystemExit(1)
 PY
 shasum -a 256 genassym.o assym.s >&3
-echo phase=public_headers >&3
-step=public_headers
-pin_old=aca3beaa3dfbd42498b42c5e5ce20a938e6554e5
-base=https://raw.githubusercontent.com/apple-oss-distributions/xnu/$pin_old
-tc="$work/older"
-mkdir -p "$tc/TrustCache"
-cd "$tc"
-for f in APPLE_LICENSE TrustCache/{API,RawTypes,Return,Types,TypesConfig}.h; do
-    path="$f"
-    if [ "$f" != APPLE_LICENSE ]; then path="EXTERNAL_HEADERS/$f"; fi
-    curl --proto '=https' -fsS --retry 2 --max-time 45 "$base/$path" -o "$f"
-done
-shasum -a 256 -c <<'CHECK' >&3
-e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b  APPLE_LICENSE
-a8e2994a5b6ec61e3aaab6516d82041f629322a76bb4ee1339a172aaea14417a  TrustCache/API.h
-03e945ba48a3b3400012d42fc1b97fb70bc59835985c2921e8173369e40301bf  TrustCache/RawTypes.h
-d15cae97bb0c7cfa690b6ffa71805c7aa0c774e7c0bd23095d6684f564674b44  TrustCache/Return.h
-68f179189fb0f5e37f6898c8a0daa80e44b4a05c5a7834e4ae68e05f1ef99c4a  TrustCache/Types.h
-bb46daeff6efe7a7bc701741cbc73690b3ee5036aeac7096cbf269b751f0d1d3  TrustCache/TypesConfig.h
-CHECK
-cd "$cfg"
-step=selection
-python3 - "$cfg/Makefile" <<'PY' >&3
-import re,pathlib,sys,hashlib
-m=pathlib.Path(sys.argv[1]).read_text().replace('\\\n',' ')
-def get(k):
-    return re.search('^'+k+'=(.*)',m,re.M)[1].split()
-objs=get('OBJS')
-asm=get('SOBJS')
-assert len(set(objs))==len(objs) and all(re.fullmatch(r'[a-zA-Z0-9_]+\.o',o) for o in objs)
-assert set(get('COBJS')+asm)==set(objs)
-groups={}
-for o in objs:
-    path=re.search('^'+re.escape(o)+r':\s+(\S+)',m,re.M)[1]
-    if path.startswith('$(SOURCE_DIR)/'):continue
-    assert re.fullmatch(r'(mach|device|lockd|gssd|kextd)/\w+\.c',path),path
-    group,file=path.split('/')
-    groups.setdefault(group,[]).append(file)
-groups['mach']+=['host_notify_reply_user.c','vm_map_server.c','upl_server.c','vm_map_user.c','upl_user.c']
-groups['UserNotification']=['UNDRequest.c','UNDReplyServer.c']
-for group,files in groups.items():
-    pathlib.Path(group+'.inputs').write_text(' '.join(dict.fromkeys(files))+'\n')
-focus='ext_paniclog.o thread_call.o test_thread_call.o vm_compressor.o vm_compressor_backing_store.o vm_shared_region.o vm_shared_region_pager.o callstack.o pmap.o pmap_data.o amcc_rorgn_ppl.o amcc_rorgn_ppl_amcc.o amcc_rorgn_common.o amcc_rorgn_pv_ctrr.o caches.o sleh.o machine_routines_common.o model_dep.o pcb.o status.o startup.o kalloc.o start.o'.split()
-focus=[x for x in focus if x in objs]
-targets=list(dict.fromkeys(focus+asm+objs))
-assert set(targets)==set(objs)
-digest=hashlib.sha256(('\n'.join(sorted(objs))+'\n').encode()).hexdigest()
-pathlib.Path('targets.list').write_text(' '.join(targets)+'\n')
-pathlib.Path('assembly.list').write_text(' '.join(asm)+'\n')
-pathlib.Path('selection.sha256').write_text(digest+'\n')
-pathlib.Path('focus.count').write_text(str(len(focus))+'\n')
-print('selected=%d assembly=%d focus=%d'%(len(targets),len(asm),len(focus)))
-print('selection_sha256='+digest)
-assert digest=='c1f68ba303368c84021e603c9e8093cf03de4646c708aaed58d5d2e7f6bb484d'
-PY
-read -ra targets < targets.list
-step=mig
-line="$(grep -m 1 '^export CONFIG_DEFINES = ' "$cfg/Makefile")"
-flags="${line#export CONFIG_DEFINES = }"
-rc=0
-for g in mach UserNotification gssd kextd lockd device; do
-    if [ ! -s "$g.inputs" ]; then continue; fi
-    mkdir -p "$cfg/$g"
-    read -ra inputs < "$g.inputs"
-    make -k -C "$cfg/$g" -f "$S/osfmk/$g/Makefile" -j2 "${opts[@]}" "CONFIG_DEFINES=$flags" SOURCE="$S/osfmk/$g/" RELATIVE_SOURCE_PATH="./osfmk/$g/" TARGET="$cfg/$g/" OBJPATH="$obj" "${inputs[@]}" || rc=1
-done
-for h in mach/host_notify_reply.h mach/vm_map_server.h mach/upl_server.h UserNotification/UNDRequest.h UserNotification/UNDReplyServer.h; do
-    if test -s "$h"; then shasum -a 256 "$h" >&3; else echo "diagnostic missing $h" >&3; rc=1; fi
-done
-step=batch
-for f in "${targets[@]}"; do test ! -e "$f"; done
-#!/bin/bash
-# Make one serial focus pass then process the remaining sources in batches.
-read -r focus < focus.count
-extra="-fno-caret-diagnostics -fdiagnostics-show-option -Wno-error=gnu-folding-constant -Wno-error=missing-include-dirs -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -Wno-error=pointer-to-int-cast -Wno-error=void-pointer-to-int-cast -Wno-error=void-pointer-to-enum-cast -Wno-error=missing-prototypes -idirafter $tc"
-common=(make -k -C "$cfg" -f "$cfg/Makefile" "${opts[@]}" "CFLAGS_EXTRA=$extra" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/)
-cat > "$work/validate.py" <<'VALIDATOR'
+step=start_object
+test ! -e start.o
+make -C "$cfg" -f "$cfg/Makefile" -j2 "${opts[@]}" SOURCE="$S/osfmk/" TARGET="$dest" OBJPATH="$obj" RELATIVE_SOURCE_PATH=osfmk/ start.o
+test -s start.o
+shasum -a 256 start.o >&3
+step=reset_verify
+python3 - <<'CHECK' >&3
+import struct,re,hashlib
 from pathlib import Path
-import hashlib,struct,sys
-names=Path('targets.list').read_text().split()
-asm=set(Path('assembly.list').read_text().split())
-def inspect(b):
-    if len(b)<32:return False
-    magic,cpu,sub,kind,count,size=struct.unpack_from('<6I',b)
-    if (magic,cpu,sub&0xffffff,kind)!=(0xfeedfacf,0x100000c,2,1):return False
-    end=32+size
-    if end>len(b) or count>size//8:return False
-    offset=32
-    segments=0
-    for _ in range(count):
-        if offset+8>end:return False
-        cmd,sz=struct.unpack_from('<II',b,offset)
-        if sz<8 or sz%8 or offset+sz>end:return False
-        if cmd==0x19:
-            if sz<72:return False
-            fileoff,filesize=struct.unpack_from('<QQ',b,offset+40)
-            nsects=struct.unpack_from('<I',b,offset+64)[0]
-            if fileoff+filesize>len(b) or sz!=72+nsects*80:return False
-            segments+=1
-        elif cmd==2:
-            if sz!=24:return False
-            symoff,nsyms,stroff,strsize=struct.unpack_from('<IIII',b,offset+8)
-            if symoff+nsyms*16>len(b) or stroff+strsize>len(b):return False
-        offset+=sz
-    return offset==end and segments>0
-if __name__=='__main__':
-    partial=sys.argv[1]=='batch'
-    todo=sys.argv[2:] if partial else names
-    assert set(todo)<=set(names) and len(todo)==len(set(todo))
-    verified=set()
-    for name in todo:
-        f=Path(name)
-        b=f.read_bytes() if f.is_file() else b''
-        if inspect(b):
-            digest=hashlib.sha256(b).hexdigest()
-            if partial:
-                print(digest,name,sep='  ')
-                with open('record.sha256','a') as log:print(digest,name,sep='  ',file=log)
-            verified.add(name)
-        elif partial:
-            print('diagnostic unverified '+name)
-    if partial:
-        print('batch_verified=%d expected=%d'%(len(verified),len(todo)))
-    else:
-        lines=Path('record.sha256').read_text().splitlines()
-        assert len(lines)==len(verified)
-        assert set(lines)=={hashlib.sha256(Path(f).read_bytes()).hexdigest()+'  '+f for f in verified}
-        print('assembly_verified=%d expected=%d'%(len(asm&verified),len(asm)))
-        print('objects_verified=%d expected=%d'%(len(verified),len(names)))
-        sys.exit(0 if len(verified)==len(names) else 1)
-VALIDATOR
-echo phase=focus >&3
-echo object_focus
-"${common[@]}" -j1 "${targets[@]:0:focus}" || rc=1
-python3 "$work/validate.py" batch "${targets[@]:0:focus}" >&3
-echo object_bulk
-for ((i=focus;i<${#targets[@]};i+=90)); do
-    echo "phase=batch_$i" >&3
-    "${common[@]}" -j3 "${targets[@]:i:90}" || rc=1
-    python3 "$work/validate.py" batch "${targets[@]:i:90}" >&3
-done
-step=verification
-for h in API RawTypes Return Types TypesConfig; do grep -Fq "$tc/TrustCache/$h.h" startup.d || rc=1; done
-grep -Fq "arm64/BCM2837.h" startup.d || rc=1
-if xcrun nm -u startup.o > "$work/refs"; then
-    for fn in _trust_cache_runtime_init _load_static_trust_cache; do
-        grep -Eq "(^|[[:space:]])$fn$" "$work/refs" || rc=1
-    done
-else
-    rc=1
-fi
-python3 "$work/validate.py" final >&3
-test "$rc" -eq 0
-step=verified
+b=Path('start.o').read_bytes()
+magic,cpu,sub,kind=struct.unpack_from('<4I',b)
+assert (magic,cpu,sub&255,kind)==(0xfeedfacf,0x100000c,2,1)
+print('arm64e_object=1 bytes=%d'%len(b))
+a=Path('assym.s').read_text()
+v={k:int(i) for k,i in re.findall(r'(?m)^#define\s+(\w+)_NUM\s+(-?\d+)\s*$',a)}
+names=['CPU_DATA_ENTRIES','CPU_DATA_PADDR','CPU_PHYS_ID','CPU_RESET_HANDLER','BOOTSTRAP_TABLE_BYTES']
+assert all(k in v for k in names)
+print('required_definitions=5 bootstrap_34x4k=%d'%(v[names[-1]]==34*4096))
+needle=struct.pack('<II',0xd53800af,0x92403de0)
+pos=b.find(needle)
+assert pos>=0 and pos%4==0
+words=struct.unpack_from('<32I',b,pos)
+assert words[3]==0x92405de0 and words[8]==0xeb02001f
+print('reset_masks_16_then_24=1 compare=1')
+def load(i,op,n,scale):
+    return words[i]&0xffc003ff==op and ((words[i]>>10)&4095)*scale==v[n]
+checks=[load(2,0xf9400261,names[0],8),load(5,0xf9400035,names[1],8),load(7,0xb94002a2,names[2],4)]
+checks.append(any(load(i,0xf94002a0,names[3],8) for i in range(9,32)))
+print('matched_load_offsets=%d/4'%sum(checks))
+assert all(checks)
+assert v[names[-1]]==34*4096
+print('reset_validation=PASS')
+CHECK
+step=done
